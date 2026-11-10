@@ -490,8 +490,16 @@ main {
   display:block;
   overflow:visible
 }
+.chart-day { --day-band:#f9fafb; --day-header:#edf0f4; --day-ink:#596b7b; }
+.chart-day[data-day-type="weekend"] { --day-band:#edf3fb; --day-header:#dbe7f7; --day-ink:#375d87; }
+.chart-day-band { fill:var(--day-band); }
+.chart-day-header { fill:var(--day-header); }
+.chart-day-label { fill:var(--day-ink); font-size:10px; font-weight:600; }
+.chart-day-today .chart-day-label { font-weight:800; }
+.chart-day-boundary { stroke:#698095; stroke-opacity:.3; stroke-width:1; }
 .chart-grid {
-  stroke:#edf1f2;
+  stroke:#698095;
+  stroke-opacity:.14;
   stroke-width:1
 }
 .chart-line {

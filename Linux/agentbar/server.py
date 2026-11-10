@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 RANGES = {"hour": 3600, "halfDay": 43200, "day": 86400, "week": 604800, "month": 2592000, "all": None}
+SESSION_COOKIE_MAX_AGE = 400 * 86400
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/quota-display.js": ("quota-display.js", "text/javascript; charset=utf-8"),
@@ -48,16 +49,25 @@ class Server(ThreadingHTTPServer):
         self.login_lock = threading.Lock()
 
     def session(self):
-        expires = str(int(time.time()) + 12 * 3600)
-        signature = hmac.new(self.key.encode(), expires.encode(), hashlib.sha256).hexdigest()
-        return expires + "." + signature
+        payload = "v1." + secrets.token_hex(32)
+        signature = hmac.new(self.key.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        return payload + "." + signature
 
     def valid_session(self, value):
         try:
+            if value.startswith("v1."):
+                payload, signature = value.rsplit(".", 1)
+                nonce = payload[3:]
+                if len(nonce) != 64 or any(c not in "0123456789abcdef" for c in nonce):
+                    return False
+                expected = hmac.new(self.key.encode(), payload.encode(), hashlib.sha256).hexdigest()
+                return hmac.compare_digest(expected, signature)
+            # 旧版尚未过期的 12 小时会话在下次请求时自动升级。
             expires, signature = value.split(".", 1)
             expected = hmac.new(self.key.encode(), expires.encode(), hashlib.sha256).hexdigest()
-            return time.time() < int(expires) <= time.time() + 12 * 3600 and hmac.compare_digest(expected, signature)
-        except (ValueError, TypeError):
+            now = time.time()
+            return now < int(expires) <= now + 12 * 3600 and hmac.compare_digest(expected, signature)
+        except (ValueError, TypeError, AttributeError):
             return False
 
 
@@ -73,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def respond(self, status, data, content_type="application/json; charset=utf-8", cookie=None):
+        # 浏览器限制持久 Cookie 的最长寿命，每次已登录的访问都重新续期。
+        if cookie is None and getattr(self, "_session", None):
+            cookie = self.cookie(self._session)
         body = json.dumps(data).encode() if content_type.startswith("application/json") else data
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -87,20 +100,24 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def authorized(self):
+        self._session = None
         bearer = self.headers.get("Authorization", "")
         if bearer.startswith("Bearer ") and hmac.compare_digest(bearer[7:].encode(), self.server.key.encode()):
             return True
         try:
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             value = cookies.get("agentbar_session")
-            return bool(value and self.server.valid_session(value.value))
+            if value and self.server.valid_session(value.value):
+                self._session = value.value if value.value.startswith("v1.") else self.server.session()
+                return True
+            return False
         except CookieError:
             return False
 
     def cookie(self, session):
         secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
         return "agentbar_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%s%s" % (
-            session, 43200 if session else 0, secure)
+            session, SESSION_COOKIE_MAX_AGE if session else 0, secure)
 
     def do_GET(self):
         path = urlsplit(self.path)
@@ -164,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.failed_logins.pop(address, None)
             self.respond(200, {"ok": True}, cookie=self.cookie(self.server.session()))
         elif not self.authorized():
-            self.respond(401, {"error": "Session expired. Enter the Web access key again."})
+            self.respond(401, {"error": "Enter the Web access key to continue."})
         elif path == "/api/logout":
             self.respond(200, {"ok": True}, cookie=self.cookie(""))
         elif path == "/api/refresh":

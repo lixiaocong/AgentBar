@@ -196,27 +196,49 @@ function chart(window, start, end, width = 800) {
   if (!rows.length) return `<article class="chart-card"><h3>${escapeHTML(window.title)}</h3><p class="hint">此时间范围内没有记录。</p></article>`;
   const W = Math.max(200, width);
   const H = Math.round(Math.max(180, Math.min(320, globalThis.innerHeight * .3)));
-  const left = 45, right = 12, top = 13, bottom = 28;
+  const left = 45, right = 12, top = 38, bottom = 28;
   // 新账户只展示已有观测的时间段，避免少量记录挤在整天坐标轴的末端。
   const min = Math.max(start ?? rows[0].sampled_at, rows[0].sampled_at);
   const span = Math.max(1, end - min);
   const x = t => left + Math.max(0, Math.min(1, (t - min) / span)) * (W - left - right);
   const y = used => top + Math.min(100, Math.max(0, used / 100)) / 100 * (H - top - bottom);
+  const days = Q.calendarDays(min, min + span);
+  const today = Q.calendarDays(nowSeconds(), nowSeconds() + 1)[0]?.date;
+  const dayBands = days.map(day => {
+    const dayWidth = x(day.end) - x(day.start);
+    const isToday = day.date === today;
+    const label = dayWidth >= 100 ? `${day.label} ${day.weekday}${isToday ? ' · 今天' : ''}` :
+      dayWidth >= 65 ? `${day.label} ${isToday ? '今天' : day.weekday}` :
+      dayWidth >= 34 ? day.label : dayWidth >= 18 ? String(Number(day.date.slice(-2))) : '';
+    return `<g class="chart-day${isToday ? ' chart-day-today' : ''}" data-date="${day.date}" data-day-type="${day.isWeekend ? 'weekend' : 'weekday'}"><title>${day.date} ${day.weekday} · ${day.isWeekend ? '周末' : '工作日'}${isToday ? ' · 今天' : ''}</title>
+      <rect class="chart-day-band" x="${x(day.start)}" y="6" width="${dayWidth}" height="${H - bottom - 6}"/>
+      <rect class="chart-day-header" x="${x(day.start)}" y="6" width="${dayWidth}" height="24"/>
+      ${label ? `<text class="chart-day-label" x="${x(day.start) + dayWidth / 2}" y="22" text-anchor="middle">${escapeHTML(label)}</text>` : ''}
+      ${day.start > min ? `<line class="chart-day-boundary" x1="${x(day.start)}" x2="${x(day.start)}" y1="6" y2="${H - bottom}"/>` : ''}</g>`;
+  }).join('');
   let line = `M ${x(rows[0].sampled_at)} ${y(rows[0].used)}`;
   for (const row of rows.slice(1)) line += ` ${row.event === 'reset' ? 'M' : 'L'} ${x(row.sampled_at)} ${y(row.used)}`;
   const latest = rows[rows.length - 1];
   const grid = [0, 25, 50, 75, 100].map(p => `<line class="chart-grid" x1="${left}" x2="${W - right}" y1="${y((100 - p) * 100)}" y2="${y((100 - p) * 100)}"/><text class="chart-label" x="${left - 8}" y="${y((100 - p) * 100) + 4}" text-anchor="end">${p}%</text>`).join('');
   const resets = rows.filter(row => row.event === 'reset').map(row => `<line class="reset-line" x1="${x(row.sampled_at)}" x2="${x(row.sampled_at)}" y1="${top}" y2="${H - bottom}"><title>已确认重置 ${escapeHTML(date(row.sampled_at))}</title></line>`).join('');
-  const ticks = (W < 500 ? [0, .5, 1] : [0, .25, .5, .75, 1]).map(fraction => {
-    const t = min + span * fraction;
-    const label = new Date(t * 1000).toLocaleString('zh-CN', span > 86400 ? {month: 'numeric', day: 'numeric', hour: '2-digit', hour12: false} : {hour: '2-digit', minute: '2-digit', hour12: false});
-    return `<text class="chart-label" x="${x(t)}" y="${H - 7}" text-anchor="${fraction === 0 ? 'start' : fraction === 1 ? 'end' : 'middle'}">${escapeHTML(label)}</text>`;
+  const tickTimes = span <= 2 * 86400 ? (W < 500 ? [0, .5, 1] : [0, .25, .5, .75, 1]).map(fraction => min + span * fraction) : [min];
+  if (span > 2 * 86400) {
+    const spacing = span > 300 * 86400 ? 90 : 65;
+    for (const day of days.slice(1)) {
+      if (x(day.start) - x(tickTimes[tickTimes.length - 1]) >= spacing && x(end) - x(day.start) >= spacing) tickTimes.push(day.start);
+    }
+    tickTimes.push(end);
+  }
+  const ticks = tickTimes.map((t, index) => {
+    const options = span > 2 * 86400 ? {month: 'numeric', day: 'numeric', ...(span > 300 * 86400 ? {year: 'numeric'} : {})} : {hour: '2-digit', minute: '2-digit', hour12: false};
+    const label = new Date(t * 1000).toLocaleString('zh-CN', options);
+    return `<text class="chart-label" x="${x(t)}" y="${H - 7}" text-anchor="${index === 0 ? 'start' : index === tickTimes.length - 1 ? 'end' : 'middle'}">${escapeHTML(label)}</text>`;
   }).join('');
   const points = rows.map(row => `<circle class="${rows.length === 1 ? 'chart-point' : 'chart-hit-point'}" cx="${x(row.sampled_at)}" cy="${y(row.used)}" r="${rows.length === 1 ? 3 : 4}"><title>${escapeHTML(date(row.recorded_at || row.sampled_at))} · ${escapeHTML(row.remaining_label)}${row.event === 'carry' ? '（延续此前记录）' : ''}</title></circle>`).join('');
   const provider = $('history-account').selectedOptions[0]?.dataset.provider || 'codex';
   const remaining = 100 - latest.used / 100;
   return `<article class="chart-card" data-history-provider="${provider}"><div class="chart-heading"><div><h3>${escapeHTML(window.title)}</h3>${latest.resets_at > nowSeconds() ? `<span class="history-reset" data-reset-at="${latest.resets_at}" title="${escapeHTML(date(latest.resets_at))}">${escapeHTML(Q.resetLabel(latest.resets_at, nowSeconds()))}</span>` : ''}</div><div class="chart-summary"><small title="最近记录：${escapeHTML(date(latest.recorded_at || latest.sampled_at))}">${fmt.format(window.sampleCount)} 条记录</small><strong data-state="${Q.stateFor(remaining)}">${latest.unlimited ? 'Unlimited' : `${Math.round(remaining)}% left`}</strong></div></div>
-    <div class="history-plot"><svg class="history-chart" viewBox="0 0 ${W} ${H}" data-start="${min}" data-end="${end}" tabindex="0" role="img" aria-label="${escapeHTML(window.title)}剩余配额历史，可使用左右方向键查看采样点" aria-describedby="history-tooltip-${window.id}"><title>${escapeHTML(window.title)}剩余配额历史</title>${grid}<path class="chart-line" d="${line}"/>${resets}${points}${ticks}
+    <div class="history-plot"><svg class="history-chart" viewBox="0 0 ${W} ${H}" data-start="${min}" data-end="${end}" tabindex="0" role="img" aria-label="${escapeHTML(window.title)}剩余配额历史，按本地工作日和周末分色，可使用左右方向键查看采样点" aria-describedby="history-tooltip-${window.id}"><title>${escapeHTML(window.title)}剩余配额历史</title>${dayBands}${grid}<path class="chart-line" d="${line}"/>${resets}${points}${ticks}
       <g class="chart-selection" hidden aria-hidden="true"><line class="chart-selection-line" y1="${top}" y2="${H - bottom}"/><circle class="chart-selection-point" r="4"/></g>
       <rect class="chart-hover-surface" x="${left}" y="${top}" width="${W - left - right}" height="${H - top - bottom}"/></svg>
       <div id="history-tooltip-${window.id}" class="chart-tooltip" role="tooltip" aria-live="polite" hidden></div></div></article>`;

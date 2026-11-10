@@ -1,6 +1,7 @@
 import base64
 import copy
 import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -8,6 +9,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -21,7 +23,7 @@ from agentbar.login_help import login_help
 from agentbar.models import metric, snapshot, timestamp
 from agentbar.providers import (ProviderClient, ProviderError, decode_codex, decode_copilot,
                                decode_gemini, decode_claude, decode_zai, decode_junie, decode_reset_credits)
-from agentbar.server import Server, access_key
+from agentbar.server import Server, access_key, SESSION_COOKIE_MAX_AGE
 
 
 FIXTURES = Path(__file__).resolve().parents[2] / "Shared/AgentBarFixtures"
@@ -490,6 +492,97 @@ class LocalTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+            thread.join()
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.key = "test-web-access-key-for-session-tests"
+        self.server = Server(("127.0.0.1", 0), None, self.key)
+
+    def tearDown(self):
+        self.server.server_close()
+
+    def legacy_session(self, expires):
+        payload = str(expires)
+        return payload + "." + hmac.new(self.key.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+    def test_persistent_session_survives_time_and_server_restart_but_not_key_change(self):
+        session = self.server.session()
+        self.assertNotEqual(session, self.server.session())
+        self.assertNotIn(self.key, session)
+        with patch("agentbar.server.time.time", return_value=time.time() + 100 * 365 * 86400):
+            self.assertTrue(self.server.valid_session(session))
+        for key, expected in ((self.key, True), ("replacement-web-access-key-for-tests", False)):
+            restarted = Server(("127.0.0.1", 0), None, key)
+            try:
+                self.assertEqual(restarted.valid_session(session), expected)
+            finally:
+                restarted.server_close()
+
+    def test_modified_and_malformed_sessions_are_rejected(self):
+        session = self.server.session()
+        payload, signature = session.rsplit(".", 1)
+        for value in (None, 123, "", "not-a-session", "0.bad", "v1.",
+                      payload + "." + "0" * 64, payload[:-1] + "." + signature,
+                      "v2." + session[3:], session + ".extra", payload + ".非ASCII"):
+            self.assertFalse(self.server.valid_session(value), value)
+
+    def test_only_unexpired_legacy_sessions_are_accepted_for_upgrade(self):
+        legacy = self.legacy_session(2000)
+        with patch("agentbar.server.time.time", return_value=1000):
+            self.assertTrue(self.server.valid_session(legacy))
+            self.assertFalse(self.server.valid_session(self.legacy_session(1000)))
+            self.assertFalse(self.server.valid_session(self.legacy_session(1000 + 43201)))
+            self.assertFalse(self.server.valid_session(legacy + "bad"))
+        with patch("agentbar.server.time.time", return_value=2000):
+            self.assertFalse(self.server.valid_session(legacy))
+
+    def test_http_cookie_is_persistent_renewed_upgraded_and_cleared_on_logout(self):
+        class Collector:
+            def state(self):
+                return {"accounts": []}
+        self.server.collector = Collector()
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%s" % self.server.server_port
+
+        def request(path, data=None, cookie=None):
+            headers = {"Content-Type": "application/json"}
+            if cookie:
+                headers["Cookie"] = "agentbar_session=" + cookie
+            return urlopen(Request(base + path, headers=headers,
+                                   data=json.dumps(data).encode() if data is not None else None), timeout=5)
+
+        def session_cookie(response):
+            cookie = SimpleCookie(response.headers["Set-Cookie"])["agentbar_session"]
+            self.assertEqual(int(cookie["max-age"]), SESSION_COOKIE_MAX_AGE)
+            self.assertTrue(cookie["httponly"])
+            self.assertEqual(cookie["samesite"], "Strict")
+            return cookie.value
+
+        try:
+            with request("/api/session", {"key": self.key}) as response:
+                session = session_cookie(response)
+            with request("/api/state", cookie=session) as response:
+                self.assertEqual(session_cookie(response), session)
+            legacy = self.legacy_session(int(time.time()) + 3600)
+            with request("/api/state", cookie=legacy) as response:
+                upgraded = session_cookie(response)
+                self.assertTrue(upgraded.startswith("v1."))
+                self.assertTrue(self.server.valid_session(upgraded))
+            with request("/api/state", cookie=upgraded) as response:
+                self.assertEqual(session_cookie(response), upgraded)
+            with request("/api/logout", {}, upgraded) as response:
+                cleared = SimpleCookie(response.headers["Set-Cookie"])["agentbar_session"]
+                self.assertEqual(cleared.value, "")
+                self.assertEqual(cleared["max-age"], "0")
+            with self.assertRaises(HTTPError) as denied:
+                request("/api/state")
+            self.assertEqual(denied.exception.code, 401)
+            self.assertIsNone(denied.exception.headers.get("Set-Cookie"))
+        finally:
+            self.server.shutdown()
             thread.join()
 
 

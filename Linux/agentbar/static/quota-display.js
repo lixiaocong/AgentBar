@@ -6,6 +6,24 @@
   const ranks = {healthy: 0, warning: 1, low: 2, empty: 3};
   const clamp = value => Math.max(0, Math.min(100, value));
 
+  function calendarDays(start, end) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+    const days = [];
+    let cursor = new Date(start * 1000);
+    cursor.setHours(0, 0, 0, 0);
+    while (cursor.getTime() / 1000 < end) {
+      const year = cursor.getFullYear(), month = cursor.getMonth(), day = cursor.getDate();
+      // 使用下一个本地日期，夏令时切换日可能是 23 或 25 小时。
+      const next = new Date(year, month, day + 1);
+      days.push({start: cursor.getTime() / 1000, end: next.getTime() / 1000,
+        date: `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+        label: `${month + 1}/${day}`, weekday: `周${'日一二三四五六'[cursor.getDay()]}`,
+        isWeekend: cursor.getDay() === 0 || cursor.getDay() === 6});
+      cursor = next;
+    }
+    return days;
+  }
+
   function windowDuration(id, title) {
     const trailing = /(?:^|-)window-(\d+)$/i.exec(id);
     if (trailing && Number(trailing[1]) > 0) return Number(trailing[1]) * 60;
@@ -108,7 +126,7 @@
     });
   }
 
-  const api = {colors, ranks, windowDuration, baselineRemainingPercent, stateFor, metricState,
+  const api = {colors, ranks, calendarDays, windowDuration, baselineRemainingPercent, stateFor, metricState,
     compactRemainingLabel, resetLabel, availableCredits, completeAggregates};
   globalThis.AgentBarQuotaDisplay = api;
   if (typeof module !== 'undefined') module.exports = api;

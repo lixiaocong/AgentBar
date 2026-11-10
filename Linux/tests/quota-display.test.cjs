@@ -10,6 +10,40 @@ function inZone(zone, fn) {
   try { fn(); } finally { if (previous == null) delete process.env.TZ; else process.env.TZ = previous; }
 }
 
+test('history days follow local midnight and identify weekdays and weekends across ranges', () => inZone('Asia/Shanghai', () => {
+  const start = at('2026-11-04T23:30:00+08:00'), end = at('2026-11-05T12:00:00+08:00');
+  const days = Q.calendarDays(start, end);
+  assert.deepEqual(days.map(day => [day.date, day.label, day.weekday]), [
+    ['2026-11-04', '11/4', '周三'], ['2026-11-05', '11/5', '周四']
+  ]);
+  assert.equal(days[1].start, at('2026-11-05T00:00:00+08:00'));
+  assert.ok(days.every(day => !day.isWeekend));
+  const wider = Q.calendarDays(start - 7 * 86400, end);
+  assert.deepEqual(wider.filter(day => day.isWeekend).map(day => day.date), ['2026-10-31', '2026-11-01']);
+  assert.equal(wider.find(day => day.date === days[1].date).isWeekend, days[1].isWeekend);
+  assert.equal(Q.calendarDays(start, days[1].start).length, 1);
+  assert.deepEqual(Q.calendarDays(end, start), []);
+}));
+
+test('history days cross month and year boundaries without merging dates', () => inZone('UTC', () => {
+  const days = Q.calendarDays(at('2026-12-31T12:00:00Z'), at('2027-01-02T00:00:00Z'));
+  assert.deepEqual(days.map(day => day.date), ['2026-12-31', '2027-01-01']);
+  assert.equal(days[0].end, days[1].start);
+  assert.ok(days.every(day => !day.isWeekend));
+}));
+
+test('history days preserve 23-hour and 25-hour daylight-saving days', () => inZone('America/New_York', () => {
+  for (const [start, end, expected] of [
+    ['2026-03-07T00:00:00-05:00', '2026-03-10T00:00:00-04:00', [24, 23, 24]],
+    ['2026-10-31T00:00:00-04:00', '2026-11-03T00:00:00-05:00', [24, 25, 24]]
+  ]) {
+    const days = Q.calendarDays(at(start), at(end));
+    assert.deepEqual(days.map(day => (day.end - day.start) / 3600), expected);
+    assert.ok(days.every(day => new Date(day.start * 1000).getHours() === 0));
+    assert.ok(days.slice(1).every((day, index) => day.start === days[index].end));
+  }
+}));
+
 test('desktop RGB palette and fallback percentage boundaries', () => {
   assert.deepEqual(Q.colors, {healthy: '#33c759', warning: '#e0a814', low: '#ff9400', empty: '#ff3b30'});
   for (const [value, state] of [[100, 'healthy'], [75, 'healthy'], [74.99, 'warning'], [45, 'warning'], [44.99, 'low'], [20, 'low'], [19.99, 'empty'], [0, 'empty']]) {
