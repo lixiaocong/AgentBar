@@ -67,6 +67,40 @@ struct SettingsView: View {
             }
             .listRowSeparator(.hidden)
 
+            GroupBox("Working Hours") {
+                VStack(alignment: .leading, spacing: 10) {
+                    LabeledContent("Workdays", value: "Monday - Friday")
+
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), spacing: 8) {
+                        ForEach(0..<24, id: \.self) { hour in
+                            Toggle(String(format: "%02d-%02d", hour, hour + 1), isOn: Binding(
+                                get: { model.workingHours.hours.contains(hour) },
+                                set: { isSelected in
+                                    var hours = model.workingHours.hours.filter { $0 != hour }
+                                    if isSelected { hours.append(hour) }
+                                    model.workingHours = .init(hours: hours)
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.callout.monospacedDigit())
+                            .accessibilityLabel(String(format: "%02d:00 to %02d:00", hour, hour + 1))
+                            .accessibilityIdentifier("working-hour-\(hour)")
+                            .help(String(format: "%02d:00 - %02d:00", hour, hour + 1))
+                        }
+                    }
+
+                    LabeledContent("Working time", value: "\(model.workingHours.hours.count) h / day")
+                        .font(.caption)
+
+                    LabeledContent("Time zone", value: TimeZone.autoupdatingCurrent.identifier)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+            }
+            .listRowSeparator(.hidden)
+
             GroupBox("History") {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Record quota history", isOn: $historyManager.isEnabled)

@@ -13,9 +13,16 @@ final class QuotaHistoryViewModel {
     private var loadGeneration = 0
 
     var accounts: [QuotaHistoryAccount] = []
-    var selectedAccountKey: String?
+    var selectedAccountKey: String? {
+        didSet {
+            if selectedAccountKey != oldValue {
+                windows = []
+                seriesByWindowID = [:]
+            }
+        }
+    }
     var windows: [QuotaHistoryWindow] = []
-    var samplesByWindowID: [Int64: [QuotaHistorySample]] = [:]
+    var seriesByWindowID: [Int64: QuotaHistorySeries] = [:]
     var range: QuotaHistoryRange = .day
     var isLoading = false
     var errorMessage: String?
@@ -43,109 +50,75 @@ final class QuotaHistoryViewModel {
         accounts.first { $0.accountKey == selectedAccountKey }
     }
 
+    var workingHours: AgentQuotaWorkingHours { model.workingHours }
+
     func isConfigured(_ account: QuotaHistoryAccount) -> Bool {
         model.isHistoryAccountConfigured(account.accountKey)
     }
 
+    struct Query: Equatable {
+        let accountKey: String?
+        let isConfigured: Bool
+        let reportedMetrics: Set<String>?
+        let range: QuotaHistoryRange
+        let revision: Int
+    }
+
+    var query: Query {
+        Query(
+            accountKey: selectedAccountKey,
+            isConfigured: selectedAccountKey.map(model.isHistoryAccountConfigured) ?? false,
+            reportedMetrics: selectedAccountKey.flatMap(model.currentHistoryMetricIDs),
+            range: range,
+            revision: manager.revision
+        )
+    }
+
     func isCurrent(_ window: QuotaHistoryWindow) -> Bool {
-        guard let selectedAccountKey else { return false }
-        return model.currentHistoryMetricIDs(for: selectedAccountKey).contains(window.metricKey)
+        guard let account = selectedAccount, isConfigured(account) else { return false }
+        return model.currentHistoryMetricIDs(for: account.accountKey)?.contains(window.metricKey) ?? true
     }
 
     func load() async {
         loadGeneration &+= 1
         let generation = loadGeneration
         isLoading = true
+        defer { if generation == loadGeneration { isLoading = false } }
 
         do {
             let loadedAccounts = try await manager.accounts()
                 .sorted(by: Self.accountSort)
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
 
             accounts = loadedAccounts
             if selectedAccountKey == nil || !loadedAccounts.contains(where: { $0.accountKey == selectedAccountKey }) {
                 selectedAccountKey = loadedAccounts.first?.accountKey
             }
-            try await loadSelectedAccount(generation: generation)
-            guard generation == loadGeneration else { return }
+            let selection = query
+            let now = Date()
+            var loadedWindows: [QuotaHistoryWindow] = []
+            var loadedSeries: [Int64: QuotaHistorySeries] = [:]
+            if let account = selectedAccount {
+                loadedWindows = try await manager.windows(for: account.accountKey)
+                    .filter { $0.isVisible(for: account.provider, planType: account.planType, isConfigured: selection.isConfigured,
+                                           reportedMetrics: selection.reportedMetrics) }
+                    .sorted(by: Self.windowSort)
+                for window in loadedWindows {
+                    guard generation == loadGeneration, !Task.isCancelled else { return }
+                    loadedSeries[window.id] = try await manager.series(for: window.id, range: selection.range, now: now)
+                }
+            }
+            guard generation == loadGeneration, !Task.isCancelled, selection == query else { return }
+            windows = loadedWindows
+            seriesByWindowID = loadedSeries
             errorMessage = nil
         } catch {
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             windows = []
-            samplesByWindowID = [:]
+            seriesByWindowID = [:]
         }
 
-        if generation == loadGeneration {
-            isLoading = false
-        }
-    }
-
-    func loadSelection() async {
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        isLoading = true
-
-        do {
-            try await loadSelectedAccount(generation: generation)
-            guard generation == loadGeneration else { return }
-            errorMessage = nil
-        } catch {
-            guard generation == loadGeneration else { return }
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            windows = []
-            samplesByWindowID = [:]
-        }
-
-        if generation == loadGeneration {
-            isLoading = false
-        }
-    }
-
-    func loadRange() async {
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        isLoading = true
-
-        do {
-            try await loadSamples(for: windows, generation: generation)
-            guard generation == loadGeneration else { return }
-            errorMessage = nil
-        } catch {
-            guard generation == loadGeneration else { return }
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            samplesByWindowID = [:]
-        }
-
-        if generation == loadGeneration {
-            isLoading = false
-        }
-    }
-
-    private func loadSelectedAccount(generation: Int) async throws {
-        guard let selectedAccountKey else {
-            windows = []
-            samplesByWindowID = [:]
-            return
-        }
-
-        let loadedWindows = try await manager.windows(for: selectedAccountKey)
-        guard generation == loadGeneration else { return }
-        windows = loadedWindows.sorted(by: Self.windowSort)
-        try await loadSamples(for: windows, generation: generation)
-    }
-
-    private func loadSamples(
-        for windows: [QuotaHistoryWindow],
-        generation: Int
-    ) async throws {
-        var loadedSamples: [Int64: [QuotaHistorySample]] = [:]
-        for window in windows {
-            let samples = try await manager.samples(for: window.id, range: range)
-            guard generation == loadGeneration else { return }
-            loadedSamples[window.id] = samples
-        }
-        samplesByWindowID = loadedSamples
     }
 
     private static func accountSort(_ lhs: QuotaHistoryAccount, _ rhs: QuotaHistoryAccount) -> Bool {

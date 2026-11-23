@@ -179,7 +179,7 @@ AgentQuotaMetric
 
 `highlightMetric` — the participating metric with the highest `usedPercent` across providers — drives the menu-bar title and icon.
 
-Codex `gpt-reserve` metrics remain visible as account detail and in quota history, but do not participate in `highlightMetric`, provider totals, menu-bar status, or widget overall status. Reserve capacity is supplemental and must not make the primary quota state look exhausted.
+On macOS, omit the Codex weekly GPT Reserve from live and historical displays, including cached widget snapshots. Other reserve windows do not participate in overall status. For configured accounts, History shows a 5-hour chart only when the account's last successful snapshot reported that window. Archived accounts retain their recorded history.
 
 ---
 

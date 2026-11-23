@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 #if canImport(AgentBarCore)
@@ -11,9 +10,6 @@ struct QuotaHistorySidebarView: View {
 
     var body: some View {
         accountSidebar
-        .onChange(of: viewModel.selectedAccountKey) {
-            Task { await viewModel.loadSelection() }
-        }
         .confirmationDialog(
             "Delete account history?",
             isPresented: Binding(
@@ -115,15 +111,9 @@ struct QuotaHistoryDetailView: View {
     var body: some View {
         historyDetail
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .task {
+            .task(id: viewModel.query) {
                 manager.start()
                 await viewModel.load()
-            }
-            .onChange(of: viewModel.range) {
-                Task { await viewModel.loadRange() }
-            }
-            .onChange(of: manager.revision) {
-                Task { await viewModel.load() }
             }
     }
 
@@ -153,21 +143,26 @@ struct QuotaHistoryDetailView: View {
                         description: Text("History begins after the next successful quota refresh.")
                     )
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
-                            ForEach(viewModel.windows) { window in
-                                QuotaHistoryChartCard(
-                                    provider: account.provider,
-                                    window: window,
-                                    samples: viewModel.samplesByWindowID[window.id] ?? [],
-                                    isCurrent: viewModel.isCurrent(window)
-                                )
-                                .transaction { transaction in
-                                    transaction.animation = nil
+                    GeometryReader { geometry in
+                        let width = geometry.size.width - 32
+                        let count = max(1, min(viewModel.windows.count, Int((width + 16) / (420 + 16))))
+                        let columns = Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count)
+                        ScrollView {
+                            LazyVGrid(columns: columns, spacing: 16) {
+                                ForEach(viewModel.windows) { window in
+                                    QuotaHistoryChartCard(
+                                        tint: account.provider.historyTint,
+                                        window: window,
+                                        series: viewModel.seriesByWindowID[window.id] ?? .empty,
+                                        isCurrent: viewModel.isCurrent(window),
+                                        chartHeight: min(320, max(180, geometry.size.height * 0.3)),
+                                        workingHours: viewModel.workingHours
+                                    )
+                                    .transaction { $0.animation = nil }
                                 }
                             }
+                            .padding(16)
                         }
-                        .padding(16)
                     }
                     .overlay(alignment: .topTrailing) {
                         if viewModel.isLoading {
@@ -243,309 +238,6 @@ struct QuotaHistoryDetailView: View {
     }
 }
 
-private struct QuotaHistoryChartCard: View {
-    let provider: AgentProviderKind
-    let window: QuotaHistoryWindow
-    let samples: [QuotaHistorySample]
-    let isCurrent: Bool
-
-    @State private var hoveredSample: QuotaHistorySample?
-
-    private var numericSamples: [QuotaHistorySample] {
-        samples.filter { !$0.isUnlimited && $0.remainingPercent != nil }
-    }
-
-    private var resetSamples: [QuotaHistorySample] {
-        numericSamples.filter { !$0.isCarriedForward && $0.eventKind == .reset }
-    }
-
-    private var smoothedSamples: [QuotaHistorySample] {
-        QuotaHistoryChartSmoother.samples(from: numericSamples)
-    }
-
-    private var segments: [QuotaHistoryChartSegment] {
-        smoothedSamples.isEmpty
-            ? []
-            : [QuotaHistoryChartSegment(index: 0, samples: smoothedSamples)]
-    }
-
-    private var detailSample: QuotaHistorySample? {
-        hoveredSample
-            ?? samples.last(where: { !$0.isCarriedForward })
-            ?? latestVisibleSample
-    }
-
-    private var latestVisibleSample: QuotaHistorySample? {
-        samples.last
-    }
-
-    private var chartDuration: TimeInterval {
-        guard let first = numericSamples.first?.sampledAt,
-              let last = numericSamples.last?.sampledAt else { return 0 }
-        return last.timeIntervalSince(first)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            chartHeader
-
-            if numericSamples.isEmpty {
-                emptyChartState
-            } else {
-                historyChart
-                    .frame(height: 150)
-            }
-
-            sampleDetail
-                .frame(height: 20)
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        }
-    }
-
-    private var chartHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(window.title)
-                .font(.headline.weight(.bold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            if !isCurrent {
-                Text("No longer reported")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.10), in: Capsule())
-            }
-
-            Spacer(minLength: 8)
-
-            if let latest = latestVisibleSample {
-                if latest.isUnlimited {
-                    Text("Unlimited")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(provider.historyTint)
-                } else if let remaining = latest.remainingPercent {
-                    Text("\(Int(remaining.rounded()))% left")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(remaining.historyColor)
-                }
-            }
-
-            if let resetDate = latestVisibleSample?.resetsAt,
-               resetDate > Date() {
-                Text("Resets \(resetDate, style: .relative)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private var emptyChartState: some View {
-        HStack(spacing: 10) {
-            Image(systemName: latestVisibleSample?.isUnlimited == true ? "infinity" : "clock")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(provider.historyTint)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(latestVisibleSample?.isUnlimited == true ? "Unlimited during this period" : "No samples in this range")
-                    .font(.subheadline.weight(.semibold))
-                Text("Last recorded \(window.lastSeenAt, style: .relative)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .leading)
-    }
-
-    private var historyChart: some View {
-        Chart {
-            ForEach(segments) { segment in
-                ForEach(segment.samples) { sample in
-                    if let remaining = sample.remainingPercent {
-                        LineMark(
-                            x: .value("Time", sample.sampledAt),
-                            y: .value("Remaining", remaining),
-                            series: .value("Segment", segment.index)
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(provider.historyTint)
-                        .lineStyle(
-                            StrokeStyle(
-                                lineWidth: 2.25,
-                                lineCap: .round,
-                                lineJoin: .round
-                            )
-                        )
-                    }
-                }
-            }
-
-            ForEach(resetSamples) { sample in
-                RuleMark(x: .value("Reset", sample.sampledAt))
-                    .foregroundStyle(.green.opacity(0.6))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    .annotation(position: .top, spacing: 2) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                    }
-            }
-
-            if numericSamples.count == 1,
-               let sample = numericSamples.first,
-               let remaining = sample.remainingPercent {
-                PointMark(
-                    x: .value("Recorded time", sample.sampledAt),
-                    y: .value("Recorded remaining", remaining)
-                )
-                .foregroundStyle(provider.historyTint)
-                .symbolSize(36)
-            }
-
-            if let hoveredSample,
-               let remaining = hoveredSample.remainingPercent {
-                RuleMark(x: .value("Selected", hoveredSample.sampledAt))
-                    .foregroundStyle(.secondary.opacity(0.55))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                PointMark(
-                    x: .value("Selected time", hoveredSample.sampledAt),
-                    y: .value("Selected remaining", remaining)
-                )
-                .foregroundStyle(provider.historyTint)
-                .symbolSize(34)
-            }
-        }
-        .chartYScale(domain: 0 ... 100)
-        .chartYAxis {
-            AxisMarks(values: [0, 25, 50, 75, 100]) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let percent = value.as(Int.self) {
-                        Text("\(percent)%")
-                    }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 6)) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let date = value.as(Date.self) {
-                        Text(axisLabel(for: date))
-                    }
-                }
-            }
-        }
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            guard let plotFrame = proxy.plotFrame.map({ geometry[$0] }),
-                                  plotFrame.contains(location),
-                                  let date: Date = proxy.value(atX: location.x - plotFrame.origin.x) else {
-                                hoveredSample = nil
-                                return
-                            }
-                            hoveredSample = numericSamples.min {
-                                abs($0.sampledAt.timeIntervalSince(date)) < abs($1.sampledAt.timeIntervalSince(date))
-                            }
-                        case .ended:
-                            hoveredSample = nil
-                        }
-                    }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var sampleDetail: some View {
-        if let sample = detailSample {
-            HStack(spacing: 10) {
-                Text(sample.recordedAt.formatted(date: .abbreviated, time: .shortened))
-                    .foregroundStyle(.secondary)
-
-                Spacer(minLength: 8)
-
-                if let remainingLabel = sample.remainingLabel {
-                    Text(remainingLabel)
-                        .fontWeight(.semibold)
-                }
-                if let usedLabel = sample.usedLabel, usedLabel != sample.remainingLabel {
-                    Text(usedLabel)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-        } else {
-            Text("No recorded samples")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func axisLabel(for date: Date) -> String {
-        switch chartDuration {
-        case ..<(18 * 60 * 60):
-            return date.formatted(.dateTime.hour().minute())
-        case ..<(2 * 24 * 60 * 60):
-            return date.formatted(.dateTime.weekday(.abbreviated).hour())
-        case ..<(14 * 24 * 60 * 60):
-            return date.formatted(.dateTime.month(.abbreviated).day().hour())
-        case ..<(120 * 24 * 60 * 60):
-            return date.formatted(.dateTime.month(.abbreviated).day())
-        default:
-            return date.formatted(.dateTime.month(.abbreviated).year())
-        }
-    }
-}
-
-private struct QuotaHistoryChartSegment: Identifiable {
-    let index: Int
-    let samples: [QuotaHistorySample]
-
-    var id: Int { index }
-}
-
-enum QuotaHistoryChartSmoother {
-    static let missingDataThreshold: TimeInterval = 40 * 60
-    static let maximumTransitionDuration: TimeInterval = 5 * 60
-
-    static func samples(from samples: [QuotaHistorySample]) -> [QuotaHistorySample] {
-        guard samples.count > 1 else { return samples }
-
-        var result = [samples[0]]
-        result.reserveCapacity(samples.count * 2)
-
-        for sample in samples.dropFirst() {
-            guard let previous = result.last else { continue }
-            let gap = sample.sampledAt.timeIntervalSince(previous.sampledAt)
-
-            if gap > missingDataThreshold,
-               previous.usedBasisPoints != sample.usedBasisPoints {
-                let transitionDuration = min(maximumTransitionDuration, gap * 0.1)
-                let transitionStart = sample.sampledAt.addingTimeInterval(-transitionDuration)
-                result.append(previous.carryingForward(to: transitionStart))
-            }
-
-            result.append(sample)
-        }
-
-        return result
-    }
-}
-
 private extension AgentProviderKind {
     var historyAssetName: String {
         switch self {
@@ -567,12 +259,5 @@ private extension AgentProviderKind {
         case .zai: return .blue
         case .junie: return .green
         }
-    }
-}
-
-private extension Double {
-    var historyColor: Color {
-        let rgb = AgentQuotaDisplayColor.color(for: self)
-        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 }

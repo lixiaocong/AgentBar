@@ -305,15 +305,16 @@ func quotaHistoryHandlesUnlimitedAndDeletesByCutoff() async throws {
 func quotaHistoryDownsamplingPreservesEndpointsAndExtremes() {
     let start = Date(timeIntervalSince1970: 1_800_300_000)
     let resetIndex = 1_111
+    let unlimitedIndex = 925
     let samples = (0 ..< 2_000).map { index in
         QuotaHistorySample(
             windowID: 1,
             sampledAt: start.addingTimeInterval(Double(index * 60)),
-            usedBasisPoints: index % 500,
+            usedBasisPoints: index == unlimitedIndex ? nil : index % 500,
             usedLabel: nil,
             remainingLabel: nil,
             resetsAt: nil,
-            isUnlimited: false,
+            isUnlimited: index == unlimitedIndex,
             eventKind: index == resetIndex ? .reset : .interval
         )
     }
@@ -324,6 +325,8 @@ func quotaHistoryDownsamplingPreservesEndpointsAndExtremes() {
     #expect(result.first?.sampledAt == samples.first?.sampledAt)
     #expect(result.last?.sampledAt == samples.last?.sampledAt)
     #expect(result.contains { $0.eventKind == .reset && $0.sampledAt == samples[resetIndex].sampledAt })
+    #expect(result.contains(samples[resetIndex - 1]))
+    #expect((unlimitedIndex - 1...unlimitedIndex + 1).allSatisfy { result.contains(samples[$0]) })
 }
 
 @Test
@@ -596,7 +599,9 @@ func quotaHistoryRangeUsesPrecedingSampleForResetContext() async throws {
     defer { defaults.removePersistentDomain(forName: suiteName) }
     let manager = QuotaHistoryManager(store: fixture.store, userDefaults: defaults)
 
-    let samples = try await manager.samples(for: window.id, range: .day, now: now)
+    let series = try await manager.series(for: window.id, range: .day, now: now)
+    let samples = series.samples
+    #expect(series.sampleCount == 2)
     #expect(samples.map(\.eventKind) == [.interval, .reset, .changed, .interval])
     #expect(samples.map(\.isCarriedForward) == [true, false, false, true])
     #expect(samples.first?.sampledAt == rangeStart)
@@ -630,11 +635,83 @@ func quotaHistoryCarriesPreviousValueAcrossEmptyRange() async throws {
     defer { defaults.removePersistentDomain(forName: suiteName) }
     let manager = QuotaHistoryManager(store: fixture.store, userDefaults: defaults)
 
-    let samples = try await manager.samples(for: window.id, range: .hour, now: now)
+    let series = try await manager.series(for: window.id, range: .hour, now: now)
+    let samples = series.samples
+    #expect(series.sampleCount == 0)
     #expect(samples.map(\.sampledAt) == [rangeStart, now])
     #expect(samples.map(\.recordedAt) == [recordedAt, recordedAt])
     #expect(samples.map(\.remainingPercent) == [63, 63])
     #expect(samples.allSatisfy { $0.isCarriedForward })
+}
+
+@Test
+@MainActor
+func historyOnlyShowsFiveHourWindowWhenTheConfiguredAccountReportsIt() async throws {
+    let fixture = try HistoryStoreFixture(name: #function)
+    defer { fixture.cleanup() }
+    let suite = "HistoryWindowVisibility.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let manager = QuotaHistoryManager(store: fixture.store, userDefaults: defaults)
+    let model = AppModel(userDefaults: defaults, providerAvailabilityResolver: { .none }, historyRecorder: manager,
+                         startImmediately: false)
+    let directory = CodexAppAuthStore.accountDirectory(for: suite)
+    model.addConfiguredAccountDirectory(directory, for: .codex)
+    let account = ConfiguredAgentAccount(provider: .codex, directory: ConfiguredAccountDirectory(path: directory.path))
+    let week = historyMetric(id: "window-10080", title: "7 day window", usedPercent: 30)
+    let five = historyMetric(id: "window-300", title: "5 hour window", usedPercent: 0)
+    let both = historySnapshot(provider: .codex, metrics: [five, week], updatedAt: Date())
+    _ = try await fixture.store.record(account: account, snapshot: both)
+
+    let history = QuotaHistoryViewModel(model: model, manager: manager)
+    model.codexSnapshot = historySnapshot(provider: .codex, metrics: [week], updatedAt: Date())
+    await history.load()
+    #expect(history.windows.map(\.metricKey) == [week.id])
+
+    model.codexSnapshot = both
+    model.codexError = "Temporary refresh failure"
+    await history.load()
+    #expect(Set(history.windows.map(\.metricKey)) == [week.id, five.id])
+
+    let relaunched = AppModel(userDefaults: defaults, providerAvailabilityResolver: { .none }, historyRecorder: manager,
+                              startImmediately: false)
+    let offlineHistory = QuotaHistoryViewModel(model: relaunched, manager: manager)
+    await offlineHistory.load()
+    #expect(Set(offlineHistory.windows.map(\.metricKey)) == [week.id, five.id])
+
+    let legacyReserve = QuotaHistoryWindow(
+        id: 99, accountKey: account.id, metricKey: "additional-1-window-10080", title: "gpt-reserve 7 day window",
+        firstSeenAt: Date(), lastSeenAt: Date(), latestSample: nil
+    )
+    #expect(!legacyReserve.isVisible(for: .codex, isConfigured: false, reportedMetrics: nil))
+}
+
+@Test
+func historyChartBreaksAtConfirmedResetsAndUnlimitedPeriods() {
+    let start = Date(timeIntervalSince1970: 1_800_900_000)
+    let used = historySample(at: start, usedBasisPoints: 9000, resetsAt: nil, eventKind: .initial)
+    let reset = historySample(at: start.addingTimeInterval(60), usedBasisPoints: 0, resetsAt: nil, eventKind: .reset)
+    let unlimited = QuotaHistorySample(windowID: 1, sampledAt: start.addingTimeInterval(120), usedBasisPoints: nil,
+                                       usedLabel: nil, remainingLabel: "Unlimited", resetsAt: nil,
+                                       isUnlimited: true, eventKind: .changed)
+    let finite = historySample(at: start.addingTimeInterval(180), usedBasisPoints: 4000, resetsAt: nil, eventKind: .changed)
+    let segments = QuotaHistoryChartSegment.segments(from: [used, reset, unlimited, finite])
+    #expect(segments.map(\.samples) == [[used], [reset], [finite]])
+}
+
+@Test
+func historyCalendarBandsFollowLocalMidnightAcrossDaylightSavingTime() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 12)))
+    let end = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12)))
+    let timeline = QuotaHistoryTimeline(start: start, end: end, calendar: calendar)
+    #expect(timeline.days.map { calendar.component(.weekday, from: $0.start) } == [7, 1, 2])
+    #expect(timeline.days.map(\.duration) == [86400, 23 * 3600, 86400])
+    #expect(timeline.fraction(at: timeline.days[0].start) == 0)
+    #expect(timeline.fraction(at: timeline.days[2].end) == 1)
+    #expect(timeline.ticks(width: 410).first == start)
+    #expect(timeline.ticks(width: 410).last == end)
 }
 
 @Test

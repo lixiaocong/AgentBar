@@ -3,6 +3,32 @@ import Foundation
 import Testing
 
 @Test
+func widgetStateDefaultsToNineToFiveForOlderSnapshots() throws {
+    let json = Data("{\"generatedAt\":0,\"providers\":[]}".utf8)
+    let state = try JSONDecoder().decode(AgentWidgetState.self, from: json)
+    #expect(state.workingHours == .default)
+}
+
+@Test
+func widgetStatePreservesConfiguredWorkingHours() throws {
+    let state = AgentWidgetState(
+        generatedAt: Date(timeIntervalSince1970: 1_700_000_000), providers: [],
+        workingHours: .init(hours: [9, 10, 11, 13, 14, 15, 16])
+    )
+    let encoded = try JSONEncoder().encode(state)
+    #expect(try JSONDecoder().decode(AgentWidgetState.self, from: encoded) == state)
+}
+
+@Test
+func widgetStateMigratesLegacyWorkingHourRange() throws {
+    let json = Data("""
+    {"generatedAt":0,"providers":[],"workingHours":{"startHour":10,"endHour":19}}
+    """.utf8)
+    let state = try JSONDecoder().decode(AgentWidgetState.self, from: json)
+    #expect(state.workingHours.hours == Array(10..<19))
+}
+
+@Test
 func widgetProviderStateDecodesLegacyCacheWithoutExplicitID() throws {
     let json = """
     {

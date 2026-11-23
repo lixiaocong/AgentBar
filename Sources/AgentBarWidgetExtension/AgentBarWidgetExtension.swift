@@ -413,7 +413,8 @@ struct AgentBarDesktopWidgetView: View {
         let progress = min(max(metric.remainingPercent, 0), 100) / 100
         let baseline = AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: metric.resetsAt,
-            windowDuration: metric.windowDuration
+            windowDuration: metric.windowDuration,
+            workingHours: entry.state.workingHours
         ).map { min(max($0, 0), 100) / 100 }
 
         return GeometryReader { proxy in
@@ -546,7 +547,7 @@ struct AgentBarDesktopWidgetView: View {
     }
 
     private func quotaTint(for metric: AgentQuotaMetric) -> Color {
-        Color(agentQuotaRGB: AgentQuotaDisplayColor.color(for: metric))
+        Color(agentQuotaRGB: AgentQuotaDisplayColor.color(for: metric, workingHours: entry.state.workingHours))
     }
 
     private func compactRemainingLabel(_ label: String) -> String {

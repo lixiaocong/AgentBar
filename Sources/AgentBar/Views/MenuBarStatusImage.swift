@@ -12,6 +12,7 @@ enum MenuBarStatusImage {
         let resetsAt: Date?
         let windowDuration: TimeInterval?
         let isError: Bool
+        let workingHours: AgentQuotaWorkingHours
 
         init(
             provider: AgentProviderKind?,
@@ -19,7 +20,8 @@ enum MenuBarStatusImage {
             remainingPercent: Double?,
             resetsAt: Date? = nil,
             windowDuration: TimeInterval? = nil,
-            isError: Bool = false
+            isError: Bool = false,
+            workingHours: AgentQuotaWorkingHours = .default
         ) {
             self.provider = provider
             self.label = label ?? Self.defaultLabel(for: provider)
@@ -27,6 +29,7 @@ enum MenuBarStatusImage {
             self.resetsAt = resetsAt
             self.windowDuration = windowDuration
             self.isError = isError
+            self.workingHours = workingHours
         }
 
         private static func defaultLabel(for provider: AgentProviderKind?) -> String {
@@ -144,7 +147,8 @@ enum MenuBarStatusImage {
 
         if let baseline = AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: bar.resetsAt,
-            windowDuration: bar.windowDuration
+            windowDuration: bar.windowDuration,
+            workingHours: bar.workingHours
         ) {
             drawBaselineMarker(in: rect, baselinePercent: baseline)
         }
@@ -250,7 +254,8 @@ enum MenuBarStatusImage {
             from: AgentQuotaDisplayColor.color(
                 for: remainingPercent,
                 resetsAt: bar.resetsAt,
-                windowDuration: bar.windowDuration
+                windowDuration: bar.windowDuration,
+                workingHours: bar.workingHours
             )
         )
     }

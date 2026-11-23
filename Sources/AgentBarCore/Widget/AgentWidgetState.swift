@@ -71,10 +71,29 @@ public struct AgentWidgetProviderState: Codable, Equatable, Identifiable, Sendab
 public struct AgentWidgetState: Codable, Equatable, Sendable {
     public let generatedAt: Date
     public let providers: [AgentWidgetProviderState]
+    public let workingHours: AgentQuotaWorkingHours
 
-    public init(generatedAt: Date, providers: [AgentWidgetProviderState]) {
+    public init(
+        generatedAt: Date,
+        providers: [AgentWidgetProviderState],
+        workingHours: AgentQuotaWorkingHours = .default
+    ) {
         self.generatedAt = generatedAt
         self.providers = providers
+        self.workingHours = workingHours
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case generatedAt
+        case providers
+        case workingHours
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        generatedAt = try container.decode(Date.self, forKey: .generatedAt)
+        providers = try container.decode([AgentWidgetProviderState].self, forKey: .providers)
+        workingHours = (try? container.decode(AgentQuotaWorkingHours.self, forKey: .workingHours)) ?? .default
     }
 
     public var sortedProviders: [AgentWidgetProviderState] {

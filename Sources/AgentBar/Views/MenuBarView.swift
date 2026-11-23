@@ -363,7 +363,8 @@ struct MenuBarView: View {
     private func quotaBar(metric: AgentQuotaMetric, tint: Color) -> some View {
         let baseline = AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: metric.resetsAt,
-            windowDuration: metric.windowDuration
+            windowDuration: metric.windowDuration,
+            workingHours: model.workingHours
         )
 
         return quotaBar(
@@ -410,7 +411,7 @@ struct MenuBarView: View {
     }
 
     private func quotaTint(for metric: AgentQuotaMetric) -> Color {
-        Color(agentQuotaRGB: AgentQuotaDisplayColor.color(for: metric))
+        Color(agentQuotaRGB: AgentQuotaDisplayColor.color(for: metric, workingHours: model.workingHours))
     }
 
     private func compactRemainingLabel(_ label: String) -> String {
@@ -523,7 +524,8 @@ struct MenuBarView: View {
             agentQuotaRGB: AgentQuotaDisplayColor.color(
                 for: aggregate.remainingPercent,
                 resetsAt: aggregate.resetsAt,
-                windowDuration: aggregate.windowDuration
+                windowDuration: aggregate.windowDuration,
+                workingHours: model.workingHours
             )
         )
     }
@@ -552,7 +554,8 @@ struct MenuBarView: View {
                 for: aggregate.remainingPercent,
                 resetsAt: aggregate.resetsAt,
                 windowDuration: aggregate.windowDuration,
-                now: now
+                now: now,
+                workingHours: model.workingHours
             )
         }
         .max() ?? .healthy
@@ -700,7 +703,8 @@ struct MenuBarView: View {
 
         return AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: aggregate.resetsAt,
-            windowDuration: aggregate.windowDuration
+            windowDuration: aggregate.windowDuration,
+            workingHours: model.workingHours
         )
     }
 

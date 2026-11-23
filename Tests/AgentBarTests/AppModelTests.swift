@@ -5,6 +5,54 @@ import Testing
 
 @Test
 @MainActor
+func appModelPersistsWorkingHoursAndSharesThemWithMenuBarAndWidget() {
+    let defaults = testDefaults(named: #function)
+    let model = AppModel(userDefaults: defaults, providerAvailabilityResolver: { .all }, startImmediately: false)
+    #expect(model.workingHours == .default)
+    #expect(model.currentWidgetState().workingHours == .default)
+
+    model.addConfiguredAccountDirectory(CodexAppAuthStore.accountDirectory(for: "working-hours-test"), for: .codex)
+    model.codexSnapshot = makeSnapshot(provider: .codex, usedPercent: 30, remainingLabel: "70% left")
+    let hours = AgentQuotaWorkingHours(hours: [9, 10, 11, 13, 14, 15, 16])
+    model.workingHours = hours
+
+    #expect(model.statusIconQuotaBars.first?.workingHours == hours)
+    #expect(model.currentWidgetState().workingHours == hours)
+    #expect(model.currentWidgetState().providers.first?.snapshot == model.codexSnapshot)
+    let reloaded = AppModel(userDefaults: defaults, startImmediately: false)
+    #expect(reloaded.workingHours == hours)
+}
+
+@Test
+@MainActor
+func appModelIgnoresInvalidWorkingHoursPreference() {
+    let defaults = testDefaults(named: #function)
+    for json in ["invalid", "{\"startHour\":18,\"endHour\":9}", "{\"startHour\":\"nine\"}"] {
+        defaults.set(Data(json.utf8), forKey: "quotaWorkingHours")
+        let model = AppModel(userDefaults: defaults, startImmediately: false)
+        #expect(model.workingHours == .default)
+    }
+}
+
+@Test
+@MainActor
+func appModelMigratesWorkingHourRangeAndPersistsBreaks() throws {
+    let defaults = testDefaults(named: #function)
+    defaults.set(Data("{\"startHour\":10,\"endHour\":19}".utf8), forKey: "quotaWorkingHours")
+    let model = AppModel(userDefaults: defaults, startImmediately: false)
+    #expect(model.workingHours.hours == Array(10..<19))
+    model.workingHours = .init(hours: model.workingHours.hours.filter { $0 != 12 })
+    let saved = try #require(defaults.data(forKey: "quotaWorkingHours"))
+    let json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    #expect(json["hours"] as? [Int] == [10, 11, 13, 14, 15, 16, 17, 18])
+    #expect(json["startHour"] == nil)
+    let reloaded = AppModel(userDefaults: defaults, startImmediately: false)
+    #expect(reloaded.workingHours == model.workingHours)
+    #expect(reloaded.currentWidgetState().workingHours == model.workingHours)
+}
+
+@Test
+@MainActor
 func appModelDefaultsToTwoMenuBarAccountsAndTenSecondRefresh() {
     let defaults = testDefaults(named: #function)
     let model = AppModel(

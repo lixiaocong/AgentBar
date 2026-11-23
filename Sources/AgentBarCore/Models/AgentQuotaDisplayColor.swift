@@ -24,6 +24,7 @@ public enum AgentQuotaDisplayState: Int, Equatable, Comparable, Sendable {
 }
 
 public enum AgentQuotaDisplayColor {
+    public static let criticalBaselineFraction = 0.5
     public static let healthy = AgentQuotaDisplayRGB(red: 0.20, green: 0.78, blue: 0.35)
     public static let warning = AgentQuotaDisplayRGB(red: 0.88, green: 0.66, blue: 0.08)
     public static let low = AgentQuotaDisplayRGB(red: 1.00, green: 0.58, blue: 0.00)
@@ -38,7 +39,8 @@ public enum AgentQuotaDisplayColor {
         resetsAt: Date?,
         windowDuration: TimeInterval?,
         now: Date = Date(),
-        timeZone: TimeZone = .autoupdatingCurrent
+        timeZone: TimeZone = .autoupdatingCurrent,
+        workingHours: AgentQuotaWorkingHours = .default
     ) -> AgentQuotaDisplayRGB {
         color(
             for: state(
@@ -46,7 +48,8 @@ public enum AgentQuotaDisplayColor {
                 resetsAt: resetsAt,
                 windowDuration: windowDuration,
                 now: now,
-                timeZone: timeZone
+                timeZone: timeZone,
+                workingHours: workingHours
             )
         )
     }
@@ -54,14 +57,16 @@ public enum AgentQuotaDisplayColor {
     public static func color(
         for metric: AgentQuotaMetric,
         now: Date = Date(),
-        timeZone: TimeZone = .autoupdatingCurrent
+        timeZone: TimeZone = .autoupdatingCurrent,
+        workingHours: AgentQuotaWorkingHours = .default
     ) -> AgentQuotaDisplayRGB {
         color(
             for: metric.remainingPercent,
             resetsAt: metric.resetsAt,
             windowDuration: metric.windowDuration,
             now: now,
-            timeZone: timeZone
+            timeZone: timeZone,
+            workingHours: workingHours
         )
     }
 
@@ -83,19 +88,21 @@ public enum AgentQuotaDisplayColor {
         resetsAt: Date?,
         windowDuration: TimeInterval?,
         now: Date = Date(),
-        timeZone: TimeZone = .autoupdatingCurrent
+        timeZone: TimeZone = .autoupdatingCurrent,
+        workingHours: AgentQuotaWorkingHours = .default
     ) -> AgentQuotaDisplayState {
         guard let baseline = baselineRemainingPercent(
             resetsAt: resetsAt,
             windowDuration: windowDuration,
             now: now,
-            timeZone: timeZone
+            timeZone: timeZone,
+            workingHours: workingHours
         ) else {
             return state(for: remainingPercent)
         }
 
         let remaining = min(max(remainingPercent, 0), 100)
-        if remaining < baseline / 2 {
+        if remaining < baseline * criticalBaselineFraction {
             return .empty
         }
         if remaining < baseline {
@@ -108,51 +115,13 @@ public enum AgentQuotaDisplayColor {
         resetsAt: Date?,
         windowDuration: TimeInterval?,
         now: Date = Date(),
-        timeZone: TimeZone = .autoupdatingCurrent
+        timeZone: TimeZone = .autoupdatingCurrent,
+        workingHours: AgentQuotaWorkingHours = .default
     ) -> Double? {
-        guard let resetsAt,
-              let windowDuration,
-              windowDuration.isFinite,
-              windowDuration > 0 else {
-            return nil
-        }
-
-        let remainingTime = resetsAt.timeIntervalSince(now)
-        guard remainingTime > 0 else {
-            return nil
-        }
-
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let windowStart = resetsAt.addingTimeInterval(-windowDuration)
-        // Normalize both intervals so a fresh window still starts at 100%.
-        let totalWeekdayTime = weekdayTime(from: windowStart, to: resetsAt, calendar: calendar)
-        guard totalWeekdayTime > 0 else { return 0 }
-
-        let remainingWeekdayTime = weekdayTime(
-            from: max(now, windowStart),
-            to: resetsAt,
-            calendar: calendar
-        )
-        return min(max(remainingWeekdayTime / totalWeekdayTime, 0), 1) * 100
-    }
-
-    private static func weekdayTime(from start: Date, to end: Date, calendar: Calendar) -> TimeInterval {
-        var cursor = start
-        var duration: TimeInterval = 0
-
-        // Local day boundaries preserve partial days and 23/25-hour DST days.
-        while cursor < end,
-              let day = calendar.dateInterval(of: .day, for: cursor),
-              day.end > cursor {
-            let next = min(day.end, end)
-            let weekday = calendar.component(.weekday, from: cursor)
-            if weekday != 1 && weekday != 7 {
-                duration += next.timeIntervalSince(cursor)
-            }
-            cursor = next
-        }
-        return duration
+        guard let resetsAt, resetsAt > now else { return nil }
+        return AgentQuotaBaseline(
+            resetsAt: resetsAt, windowDuration: windowDuration, timeZone: timeZone, workingHours: workingHours
+        )?.remainingPercent(at: now)
     }
 
     public static func color(for state: AgentQuotaDisplayState) -> AgentQuotaDisplayRGB {

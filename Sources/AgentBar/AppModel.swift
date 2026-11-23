@@ -47,8 +47,10 @@ final class AppModel {
     private static let menuBarSelectedAccountIDsDefaultsKey = "menuBarSelectedAccountIDs"
     private static let providerDisplayOrderDefaultsKey = "providerDisplayOrder"
     private static let refreshIntervalDefaultsKey = "refreshIntervalSeconds"
+    private static let workingHoursDefaultsKey = "quotaWorkingHours"
     private static let configuredAccountDirectoriesDefaultsKeyPrefix = "configuredAccountDirectories."
     private static let accountLabelsDefaultsKey = "configuredAccountLabels"
+    private static let reportedMetricsDefaultsKey = "lastReportedHistoryMetricIDs"
     private let userDefaults: UserDefaults
     private let quotaHistoryRecorder: any QuotaHistoryRecording
     private let providerAvailabilityOverride: (@Sendable () -> AgentProviderAvailability)?
@@ -65,6 +67,12 @@ final class AppModel {
     private var needsRefreshAfterCurrentRun = false
     private var configuredDirectoriesByProvider: [AgentProviderKind: [ConfiguredAccountDirectory]]
     private var accountSnapshotsByID: [String: AgentQuotaSnapshot] = [:]
+    private var reportedHistoryMetricsByAccount: [String: Set<String>] {
+        didSet {
+            guard reportedHistoryMetricsByAccount != oldValue else { return }
+            userDefaults.set(reportedHistoryMetricsByAccount.mapValues { $0.sorted() }, forKey: Self.reportedMetricsDefaultsKey)
+        }
+    }
     private var accountErrorsByID: [String: String] = [:]
     private var accountLabelsByID: [String: String]
     private var isMenuBarAccountSelectionExplicit = false
@@ -110,6 +118,16 @@ final class AppModel {
             guard oldValue != refreshIntervalSeconds else { return }
             userDefaults.set(refreshIntervalSeconds, forKey: Self.refreshIntervalDefaultsKey)
             restartAutoRefresh()
+        }
+    }
+
+    var workingHours: AgentQuotaWorkingHours {
+        didSet {
+            guard workingHours != oldValue else { return }
+            if let data = try? JSONEncoder().encode(workingHours) {
+                userDefaults.set(data, forKey: Self.workingHoursDefaultsKey)
+            }
+            persistWidgetState()
         }
     }
 
@@ -223,6 +241,8 @@ final class AppModel {
         self.browserLoginTimeout = browserLoginTimeout
         self.configuredDirectoriesByProvider = Self.loadConfiguredDirectories(from: userDefaults)
         self.accountLabelsByID = userDefaults.dictionary(forKey: Self.accountLabelsDefaultsKey) as? [String: String] ?? [:]
+        let reported = userDefaults.dictionary(forKey: Self.reportedMetricsDefaultsKey) as? [String: [String]] ?? [:]
+        self.reportedHistoryMetricsByAccount = reported.mapValues { Set($0) }
         self.providerOrder = Self.normalizedProviderOrder(
             userDefaults.stringArray(forKey: Self.providerDisplayOrderDefaultsKey)
         )
@@ -237,6 +257,8 @@ final class AppModel {
         refreshIntervalSeconds = Self.normalizedRefreshInterval(
             userDefaults.object(forKey: Self.refreshIntervalDefaultsKey) as? Int
         )
+        workingHours = userDefaults.data(forKey: Self.workingHoursDefaultsKey)
+            .flatMap { try? JSONDecoder().decode(AgentQuotaWorkingHours.self, from: $0) } ?? .default
 
         if startImmediately {
             start()
@@ -321,7 +343,8 @@ final class AppModel {
                 remainingPercent: metric?.remainingPercent,
                 resetsAt: metric?.resetsAt,
                 windowDuration: metric?.windowDuration,
-                isError: status.errorMessage != nil
+                isError: status.errorMessage != nil,
+                workingHours: workingHours
             )
         }
     }
@@ -399,14 +422,8 @@ final class AppModel {
         }
     }
 
-    func currentHistoryMetricIDs(for accountKey: String) -> Set<String> {
-        guard let account = allConfiguredAccounts().first(where: {
-            QuotaHistoryIdentity.accountKey(for: $0) == accountKey
-        }) else {
-            return []
-        }
-
-        return Set(accountSnapshotsByID[account.id]?.metrics.map(\.id) ?? [])
+    func currentHistoryMetricIDs(for accountKey: String) -> Set<String>? {
+        reportedHistoryMetricsByAccount[accountKey]
     }
 
     func isAccountShownInMenuBar(_ account: ConfiguredAgentAccount) -> Bool {
@@ -626,6 +643,7 @@ final class AppModel {
         // this action can never sign the user out of another local application.
         let updated = configuredAccounts(for: account.provider).filter { $0 != account.directory }
         clearStoredAccountState(for: [account.id])
+        reportedHistoryMetricsByAccount.removeValue(forKey: QuotaHistoryIdentity.accountKey(for: account))
         codexReconnectInProgressAccountIDs.remove(account.id)
         codexAutoReconnectAttemptedAccountIDs.remove(account.id)
         codexRevokedAccountIDs.remove(account.id)
@@ -1108,6 +1126,12 @@ final class AppModel {
     ) {
         if let snapshot {
             accountSnapshotsByID[account.id] = snapshot
+            // A failed poll must not change which limits this account last reported.
+            let key = QuotaHistoryIdentity.accountKey(for: account)
+            let ids = Set(snapshot.metrics.map(\.id))
+            if reportedHistoryMetricsByAccount[key] != ids {
+                reportedHistoryMetricsByAccount[key] = ids
+            }
         } else {
             accountSnapshotsByID.removeValue(forKey: account.id)
         }
@@ -1749,7 +1773,7 @@ final class AppModel {
         #endif
     }
 
-    private func currentWidgetState() -> AgentWidgetState {
+    func currentWidgetState() -> AgentWidgetState {
         AgentWidgetState(
             generatedAt: Date(),
             providers: AgentProviderKind.allCases.flatMap { provider in
@@ -1763,7 +1787,8 @@ final class AppModel {
                         isAvailable: status.credentialsDetected
                     )
                 }
-            }
+            },
+            workingHours: workingHours
         )
     }
 

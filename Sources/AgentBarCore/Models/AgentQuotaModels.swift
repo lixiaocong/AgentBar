@@ -233,10 +233,28 @@ public struct AgentQuotaSnapshot: Codable, Sendable, Equatable {
         self.spaceLabel = spaceLabel
         self.planType = planType
         self.modelName = modelName
-        self.sourceSummary = sourceSummary
-        self.metrics = metrics
+        self.metrics = provider == .codex
+            ? metrics.filter { !AgentQuotaMetric.isHiddenCodexWindow(id: $0.id, title: $0.title, planType: planType) }
+            : metrics
+        self.sourceSummary = !metrics.isEmpty && self.metrics.isEmpty ? "No active Codex quota windows" : sourceSummary
         self.updatedAt = updatedAt
         self.resetCredits = resetCredits
+    }
+
+    public init(from decoder: Decoder) throws {
+        // Apply current visibility rules to older widget snapshots as well.
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            provider: fields.decode(AgentProviderKind.self, forKey: .provider),
+            accountLabel: fields.decode(String.self, forKey: .accountLabel),
+            spaceLabel: fields.decodeIfPresent(String.self, forKey: .spaceLabel),
+            planType: fields.decodeIfPresent(String.self, forKey: .planType),
+            modelName: fields.decodeIfPresent(String.self, forKey: .modelName),
+            sourceSummary: fields.decode(String.self, forKey: .sourceSummary),
+            metrics: fields.decode([AgentQuotaMetric].self, forKey: .metrics),
+            updatedAt: fields.decode(Date.self, forKey: .updatedAt),
+            resetCredits: fields.decodeIfPresent(AgentQuotaResetCredits.self, forKey: .resetCredits)
+        )
     }
 
     public var highlightMetric: AgentQuotaMetric? {
@@ -357,13 +375,26 @@ public struct AgentQuotaMetric: Codable, Sendable, Equatable, Identifiable {
         "\(Int(remainingPercent.rounded()))%"
     }
 
-    /// Reserve-only capacity is useful detail, but it must not make the
-    /// account, provider, menu bar, or widget look exhausted.
     public var participatesInOverallQuotaStatus: Bool {
+        !Self.isGPTReserve(title)
+    }
+
+    public static func isWeeklyCodexReserve(id: String, title: String) -> Bool {
+        isGPTReserve(title) && AgentQuotaWindowDuration.seconds(metricID: id, title: title) == 7 * 86_400
+    }
+
+    public static func isHiddenCodexWindow(id: String, title: String, planType: String?) -> Bool {
+        if isWeeklyCodexReserve(id: id, title: title) { return true }
+        let planWords = (planType ?? "").lowercased().split { !$0.isLetter && !$0.isNumber }
+        let isPro = planWords.contains("pro") || planWords.contains("prolite")
+        return isPro && AgentQuotaWindowDuration.seconds(metricID: id, title: title) == 30 * 86_400
+    }
+
+    private static func isGPTReserve(_ title: String) -> Bool {
         let words = title.lowercased().split { character in
             !character.isLetter && !character.isNumber
         }
-        return Array(words.prefix(2)) != ["gpt", "reserve"]
+        return words.prefix(2).elementsEqual(["gpt", "reserve"])
     }
 
     public static func usageWindow(

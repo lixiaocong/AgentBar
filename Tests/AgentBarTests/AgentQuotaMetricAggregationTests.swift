@@ -115,7 +115,7 @@ func quotaAggregatesPreserveUnlimitedInsteadOfShowingAFinitePercentage() {
 }
 
 @Test
-func gptReserveQuotaRemainsVisibleButDoesNotDriveOverallStatus() {
+func weeklyCodexReserveIsAlsoHiddenInLegacyWidgetSnapshots() throws {
     let primary = quotaMetric(id: "window-10080", title: "7 day window", remainingPercent: 69)
     let reserve = quotaMetric(
         id: "additional-1-window-10080",
@@ -124,10 +124,15 @@ func gptReserveQuotaRemainsVisibleButDoesNotDriveOverallStatus() {
     )
     let snapshot = quotaSnapshot(accountLabel: "first@example.com", metrics: [primary, reserve])
 
-    #expect(snapshot.metrics.map(\.id) == [primary.id, reserve.id])
+    #expect(snapshot.metrics.map(\.id) == [primary.id])
     #expect(primary.participatesInOverallQuotaStatus)
     #expect(!reserve.participatesInOverallQuotaStatus)
     #expect(snapshot.highlightMetric?.id == primary.id)
+
+    var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+    legacy["metrics"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([primary, reserve]))
+    let decoded = try JSONDecoder().decode(AgentQuotaSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(decoded.metrics == [primary])
 }
 
 @Test

@@ -75,26 +75,28 @@ final class QuotaHistoryManager: QuotaHistoryRecording {
         try await store.windows(for: accountKey)
     }
 
-    func samples(for windowID: Int64, range: QuotaHistoryRange, now: Date = Date()) async throws -> [QuotaHistorySample] {
+    func series(for windowID: Int64, range: QuotaHistoryRange, now: Date = Date()) async throws -> QuotaHistorySeries {
         let startDate = range.startDate(relativeTo: now)
         let samples = try await store.samplesIncludingPreceding(
             for: windowID,
             startingAt: startDate
         )
-        let normalizedSamples = QuotaHistoryResetSchedule.normalizeEvents(in: samples)
+        let normalizedSamples = QuotaHistoryResetSchedule.normalizeEvents(in: samples.filter { $0.sampledAt <= now })
         let precedingSample = startDate.flatMap { startDate in
             normalizedSamples.last { $0.sampledAt < startDate }
         }
         let samplesInRange = startDate.map { startDate in
             normalizedSamples.filter { $0.sampledAt >= startDate }
         } ?? normalizedSamples
-        let downsampledSamples = QuotaHistoryDownsampler.downsample(samplesInRange)
-        return QuotaHistoryCarryForward.extend(
-            downsampledSamples,
+        let displayed = QuotaHistoryCarryForward.extend(
+            samplesInRange,
             precedingSample: precedingSample,
             startingAt: startDate,
             endingAt: now
         )
+        // Extend real gaps before downsampling; thinning a busy week must not create artificial plateaus.
+        let plotted = QuotaHistoryDownsampler.downsample(QuotaHistoryChartSmoother.samples(from: displayed))
+        return QuotaHistorySeries(samples: plotted, sampleCount: samplesInRange.count)
     }
 
     func refreshStats() {

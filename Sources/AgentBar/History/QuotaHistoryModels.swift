@@ -85,6 +85,32 @@ struct QuotaHistoryWindow: Identifiable, Equatable, Sendable {
     let firstSeenAt: Date
     let lastSeenAt: Date
     let latestSample: QuotaHistorySample?
+
+    var windowDuration: TimeInterval? {
+        AgentQuotaWindowDuration.seconds(metricID: metricKey, title: title)
+    }
+
+    func isVisible(
+        for provider: AgentProviderKind,
+        planType: String? = nil,
+        isConfigured: Bool,
+        reportedMetrics: Set<String>?
+    ) -> Bool {
+        if provider == .codex && AgentQuotaMetric.isHiddenCodexWindow(id: metricKey, title: title, planType: planType) {
+            return false
+        }
+        if isConfigured && AgentQuotaWindowDuration.seconds(metricID: metricKey, title: title) == 5 * 3600 {
+            return reportedMetrics?.contains(metricKey) == true
+        }
+        return true
+    }
+}
+
+struct QuotaHistorySeries: Sendable {
+    let samples: [QuotaHistorySample]
+    let sampleCount: Int
+
+    static let empty = Self(samples: [], sampleCount: 0)
 }
 
 struct QuotaHistorySample: Identifiable, Equatable, Sendable {
@@ -498,6 +524,14 @@ enum QuotaHistoryDownsampler {
             selected.append(contentsOf: candidates)
         }
 
+        // Retain both sides of a reset, an Unlimited run or the end of a carried balance.
+        for (previous, current) in zip(samples, samples.dropFirst()) {
+            if current.eventKind == .reset || previous.isUnlimited != current.isUnlimited ||
+                (previous.isCarriedForward && previous.usedBasisPoints != current.usedBasisPoints) {
+                selected.append(previous)
+                selected.append(current)
+            }
+        }
         var seen = Set<String>()
         return selected
             .sorted { $0.sampledAt < $1.sampledAt }
