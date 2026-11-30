@@ -109,7 +109,7 @@ struct MenuBarView: View {
             aggregates: quotaAggregates,
             metric: snapshot?.highlightMetric,
             error: error,
-            fallback: style.tint
+            fallback: .secondary
         )
 
         HStack(alignment: .center, spacing: 10) {
@@ -174,11 +174,10 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private func accountSection(_ status: AgentAccountStatus) -> some View {
-        let style = providerHeaderStyle(for: status.provider)
         let statusTint = panelTint(
             metric: status.snapshot?.highlightMetric,
             error: status.errorMessage,
-            fallback: style.tint
+            fallback: .secondary
         )
 
         VStack(alignment: .leading, spacing: 9) {
@@ -341,7 +340,7 @@ struct MenuBarView: View {
                     .layoutPriority(3)
             }
 
-            quotaBar(metric: metric, tint: tint)
+            quotaBar(metric: metric)
 
             HStack(spacing: 8) {
                 Text(metric.usedLabel)
@@ -360,54 +359,21 @@ struct MenuBarView: View {
         }
     }
 
-    private func quotaBar(metric: AgentQuotaMetric, tint: Color) -> some View {
+    private func quotaBar(metric: AgentQuotaMetric) -> some View {
         let baseline = AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: metric.resetsAt,
             windowDuration: metric.windowDuration,
             workingHours: model.workingHours
         )
 
-        return quotaBar(
+        return QuotaProgressBar(
             value: metric.remainingPercent,
             baselinePercent: baseline,
-            tint: tint
+            state: AgentQuotaDisplayColor.state(
+                for: metric.remainingPercent, resetsAt: metric.resetsAt,
+                windowDuration: metric.windowDuration, workingHours: model.workingHours
+            )
         )
-    }
-
-    private func quotaBar(
-        value: Double,
-        baselinePercent: Double?,
-        tint: Color,
-        trackHeight: CGFloat = 5,
-        markerHeight: CGFloat = 9
-    ) -> some View {
-        let progress = min(max(value, 0), 100) / 100
-        let baseline = baselinePercent.map { min(max($0, 0), 100) / 100 }
-
-        return GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.secondary.opacity(0.20))
-                    .frame(height: trackHeight)
-
-                Capsule()
-                    .fill(tint)
-                    .frame(width: progress <= 0 ? 0 : max(3, proxy.size.width * progress))
-                    .frame(height: trackHeight)
-
-                if let baseline {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(Color.primary.opacity(0.78))
-                        .frame(width: 2, height: markerHeight)
-                        .position(
-                            x: min(max(1, proxy.size.width * baseline), max(1, proxy.size.width - 1)),
-                            y: proxy.size.height / 2
-                        )
-                        .accessibilityHidden(true)
-                }
-            }
-        }
-        .frame(height: markerHeight)
     }
 
     private func quotaTint(for metric: AgentQuotaMetric) -> Color {
@@ -505,7 +471,7 @@ struct MenuBarView: View {
         fallback: Color
     ) -> Color {
         if error != nil {
-            return .red
+            return Color(agentQuotaRGB: AgentQuotaDisplayColor.empty)
         }
 
         guard let metric else {
@@ -537,7 +503,7 @@ struct MenuBarView: View {
         fallback: Color
     ) -> Color {
         if error != nil {
-            return .red
+            return Color(agentQuotaRGB: AgentQuotaDisplayColor.empty)
         }
 
         guard !aggregates.isEmpty else {
@@ -652,10 +618,13 @@ struct MenuBarView: View {
                         .minimumScaleFactor(0.78)
                 }
 
-                quotaBar(
+                QuotaProgressBar(
                     value: aggregate.isUnlimited ? 100 : aggregate.remainingPercent,
                     baselinePercent: baseline,
-                    tint: tint
+                    state: aggregate.isUnlimited ? .healthy : AgentQuotaDisplayColor.state(
+                        for: aggregate.remainingPercent, resetsAt: aggregate.resetsAt,
+                        windowDuration: aggregate.windowDuration, workingHours: model.workingHours
+                    )
                 )
             }
             .frame(width: 108, alignment: .trailing)
@@ -750,17 +719,17 @@ struct MenuBarView: View {
     private func providerHeaderStyle(for provider: AgentProviderKind) -> ProviderHeaderStyle {
         switch provider {
         case .codex:
-            return ProviderHeaderStyle(eyebrow: "OPENAI", title: "Codex", assetName: "ProviderLogoCodex", tint: .orange)
+            return ProviderHeaderStyle(eyebrow: "OPENAI", title: "Codex", assetName: "ProviderLogoCodex")
         case .githubCopilot:
-            return ProviderHeaderStyle(eyebrow: "GITHUB", title: "Copilot", assetName: "ProviderLogoCopilot", tint: .green)
+            return ProviderHeaderStyle(eyebrow: "GITHUB", title: "Copilot", assetName: "ProviderLogoCopilot")
         case .gemini:
-            return ProviderHeaderStyle(eyebrow: "GOOGLE", title: "Gemini", assetName: "ProviderLogoGemini", tint: .green)
+            return ProviderHeaderStyle(eyebrow: "GOOGLE", title: "Gemini", assetName: "ProviderLogoGemini")
         case .claude:
-            return ProviderHeaderStyle(eyebrow: "ANTHROPIC", title: "Claude", assetName: "ProviderLogoClaude", tint: .purple)
+            return ProviderHeaderStyle(eyebrow: "ANTHROPIC", title: "Claude", assetName: "ProviderLogoClaude")
         case .zai:
-            return ProviderHeaderStyle(eyebrow: "Z.AI", title: "GLM", assetName: "ProviderLogoZAI", tint: .blue)
+            return ProviderHeaderStyle(eyebrow: "Z.AI", title: "GLM", assetName: "ProviderLogoZAI")
         case .junie:
-            return ProviderHeaderStyle(eyebrow: "JETBRAINS", title: "Junie", assetName: "ProviderLogoJunie", tint: .orange)
+            return ProviderHeaderStyle(eyebrow: "JETBRAINS", title: "Junie", assetName: "ProviderLogoJunie")
         }
     }
 
@@ -768,6 +737,45 @@ struct MenuBarView: View {
         GeometryReader { proxy in
             Color.clear.preference(key: MenuBarContentSizePreferenceKey.self, value: proxy.size)
         }
+    }
+}
+
+struct QuotaProgressBar: View {
+    let value: Double
+    let baselinePercent: Double?
+    let state: AgentQuotaDisplayState
+    var trackHeight: CGFloat = 5
+    var markerHeight: CGFloat = 9
+
+    var body: some View {
+        let progress = min(max(value, 0), 100) / 100
+        let baseline = baselinePercent.map { min(max($0, 0), 100) / 100 }
+        let tint = Color(agentQuotaRGB: AgentQuotaDisplayColor.color(for: state))
+
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.20))
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(tint)
+                    .frame(width: progress <= 0 ? 0 : max(3, proxy.size.width * progress))
+                    .frame(height: trackHeight)
+
+                if let baseline {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(Color.primary.opacity(0.78))
+                        .frame(width: 2, height: markerHeight)
+                        .position(
+                            x: min(max(1, proxy.size.width * baseline), max(1, proxy.size.width - 1)),
+                            y: proxy.size.height / 2
+                        )
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(height: markerHeight)
     }
 }
 
@@ -826,7 +834,6 @@ private struct ProviderHeaderStyle {
     let eyebrow: String
     let title: String
     let assetName: String
-    let tint: Color
 }
 
 private struct MenuBarContentSizePreferenceKey: PreferenceKey {

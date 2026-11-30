@@ -69,28 +69,34 @@ struct SettingsView: View {
 
             GroupBox("Working Hours") {
                 VStack(alignment: .leading, spacing: 10) {
-                    LabeledContent("Workdays", value: "Monday - Friday")
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), spacing: 8) {
-                        ForEach(0..<24, id: \.self) { hour in
-                            Toggle(String(format: "%02d-%02d", hour, hour + 1), isOn: Binding(
-                                get: { model.workingHours.hours.contains(hour) },
-                                set: { isSelected in
-                                    var hours = model.workingHours.hours.filter { $0 != hour }
-                                    if isSelected { hours.append(hour) }
-                                    model.workingHours = .init(hours: hours)
-                                }
-                            ))
-                            .toggleStyle(.checkbox)
-                            .font(.callout.monospacedDigit())
-                            .accessibilityLabel(String(format: "%02d:00 to %02d:00", hour, hour + 1))
-                            .accessibilityIdentifier("working-hour-\(hour)")
-                            .help(String(format: "%02d:00 - %02d:00", hour, hour + 1))
+                    HStack(spacing: 8) {
+                        Rectangle().fill(Color.accentColor).frame(width: 10, height: 10)
+                        Text("Working")
+                        Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 10, height: 10)
+                        Text("Off")
+                        Spacer()
+                        Text("\(model.workingHours.selectedHourCount) h / week")
+                            .monospacedDigit()
+                        Button {
+                            model.workingHours = .default
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
                         }
+                        .help("Restore Monday - Friday, 09:00 - 17:00")
+                        .accessibilityLabel("Restore default working hours")
+                        Button {
+                            model.workingHours = .init(hours: [])
+                        } label: {
+                            Image(systemName: "eraser")
+                        }
+                        .help("Clear all working hours")
+                        .accessibilityLabel("Clear all working hours")
                     }
+                    .font(.caption)
+                    .controlSize(.small)
 
-                    LabeledContent("Working time", value: "\(model.workingHours.hours.count) h / day")
-                        .font(.caption)
+                    WorkingHoursGrid(schedule: $model.workingHours)
+                        .frame(height: WorkingHoursGridView.preferredHeight)
 
                     LabeledContent("Time zone", value: TimeZone.autoupdatingCurrent.identifier)
                         .font(.caption)

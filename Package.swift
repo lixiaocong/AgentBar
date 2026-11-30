@@ -28,7 +28,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AgentBarTests",
-            dependencies: ["AgentBar", "AgentBarCore"]
+            dependencies: ["AgentBar", "AgentBarCore", "AgentBarWidgetExtension"]
         )
     ]
 )

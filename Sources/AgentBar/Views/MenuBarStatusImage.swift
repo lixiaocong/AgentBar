@@ -52,15 +52,57 @@ enum MenuBarStatusImage {
         }
     }
 
-    static func make(bars: [Bar]) -> NSImage {
+    @MainActor
+    static func make(
+        bars: [Bar],
+        now: Date = Date(),
+        menuBarAppearance: NSAppearance? = nil
+    ) -> NSImage {
+        let appearance = NSAppearance(named: drawingAppearanceName(for: menuBarAppearance))!
+        var image: NSImage!
+        // Status-button appearances can be private/vibrant variants. Keep font
+        // measurement as well as drawing inside a standard appearance scope.
+        appearance.performAsCurrentDrawingAppearance {
+            image = makeBitmap(bars: bars, now: now)
+        }
+        return image
+    }
+
+    @MainActor
+    static func drawingAppearanceName(for appearance: NSAppearance?) -> NSAppearance.Name {
+        let match = (appearance ?? NSApp?.effectiveAppearance)?.bestMatch(from: [
+            .aqua, .darkAqua, .vibrantLight, .vibrantDark,
+            .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+            .accessibilityHighContrastVibrantLight, .accessibilityHighContrastVibrantDark
+        ])
+        switch match {
+        case .darkAqua, .vibrantDark:
+            return .darkAqua
+        case .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantLight:
+            return .accessibilityHighContrastAqua
+        case .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark:
+            return .accessibilityHighContrastDarkAqua
+        default:
+            return .aqua
+        }
+    }
+
+    private static func makeBitmap(bars: [Bar], now: Date) -> NSImage {
         let values = Array((bars.isEmpty ? [Bar(provider: nil, remainingPercent: nil)] : bars).prefix(3))
         let labelWidth = labelWidth(for: values)
         let size = imageSize(labelWidth: labelWidth)
-        let image = NSImage(size: size)
-        image.lockFocus()
-
-        NSColor.clear.setFill()
-        NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+        // A tagged sRGB bitmap avoids lockFocus inheriting a display's color profile.
+        let scale: CGFloat = 2
+        guard let context = CGContext(
+            data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return NSImage(size: size) }
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        defer { NSGraphicsContext.restoreGraphicsState() }
 
         let spacing: CGFloat = values.count == 1 ? 0 : 2
         let availableHeight = size.height - 2 - spacing * CGFloat(max(values.count - 1, 0))
@@ -77,11 +119,11 @@ enum MenuBarStatusImage {
                 width: barWidth,
                 height: barHeight
             )
-            drawLabel(for: value, in: labelRect, rowCount: values.count)
-            drawBar(in: rect, bar: value)
+            drawLabel(for: value, in: labelRect, rowCount: values.count, now: now)
+            drawBar(in: rect, bar: value, now: now)
         }
-
-        image.unlockFocus()
+        guard let bitmap = context.makeImage() else { return NSImage(size: size) }
+        let image = NSImage(cgImage: bitmap, size: size)
         image.isTemplate = false
         return image
     }
@@ -121,7 +163,8 @@ enum MenuBarStatusImage {
 
     private static func drawBar(
         in rect: NSRect,
-        bar: Bar
+        bar: Bar,
+        now: Date
     ) {
         let trackPath = NSBezierPath(roundedRect: rect, xRadius: 1.6, yRadius: 1.6)
         trackColor(for: bar).setFill()
@@ -129,7 +172,7 @@ enum MenuBarStatusImage {
 
         guard let remainingPercent = bar.remainingPercent else {
             if bar.isError {
-                drawUnavailableMarker(in: rect, color: fillColor(for: bar))
+                drawUnavailableMarker(in: rect, color: fillColor(for: bar, now: now))
             }
             return
         }
@@ -142,12 +185,13 @@ enum MenuBarStatusImage {
             height: rect.height
         )
         let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 1.6, yRadius: 1.6)
-        fillColor(for: bar).setFill()
+        fillColor(for: bar, now: now).setFill()
         fillPath.fill()
 
         if let baseline = AgentQuotaDisplayColor.baselineRemainingPercent(
             resetsAt: bar.resetsAt,
             windowDuration: bar.windowDuration,
+            now: now,
             workingHours: bar.workingHours
         ) {
             drawBaselineMarker(in: rect, baselinePercent: baseline)
@@ -195,14 +239,15 @@ enum MenuBarStatusImage {
     private static func drawLabel(
         for bar: Bar,
         in rect: NSRect,
-        rowCount: Int
+        rowCount: Int,
+        now: Date
     ) {
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.alignment = .right
 
         let attributes: [NSAttributedString.Key: Any] = [
             .font: labelFont(rowCount: rowCount),
-            .foregroundColor: fillColor(for: bar),
+            .foregroundColor: fillColor(for: bar, now: now),
             .paragraphStyle: paragraphStyle
         ]
 
@@ -232,22 +277,18 @@ enum MenuBarStatusImage {
     }
 
     private static func trackColor(for bar: Bar) -> NSColor {
-        if bar.isError {
-            return NSColor.systemRed.withAlphaComponent(0.2)
-        }
-
         return NSColor.labelColor.withAlphaComponent(bar.remainingPercent == nil ? 0.18 : 0.22)
     }
 
-    private static func fillColor(for bar: Bar) -> NSColor {
+    private static func fillColor(for bar: Bar, now: Date) -> NSColor {
         if bar.isError {
-            return NSColor.systemRed.withAlphaComponent(0.9)
+            return color(from: AgentQuotaDisplayColor.empty)
         }
 
-        return progressColor(for: bar).withAlphaComponent(bar.remainingPercent == nil ? 0.5 : 1)
+        return progressColor(for: bar, now: now).withAlphaComponent(bar.remainingPercent == nil ? 0.5 : 1)
     }
 
-    private static func progressColor(for bar: Bar) -> NSColor {
+    private static func progressColor(for bar: Bar, now: Date) -> NSColor {
         guard let remainingPercent = bar.remainingPercent else { return .labelColor }
 
         return color(
@@ -255,6 +296,7 @@ enum MenuBarStatusImage {
                 for: remainingPercent,
                 resetsAt: bar.resetsAt,
                 windowDuration: bar.windowDuration,
+                now: now,
                 workingHours: bar.workingHours
             )
         )
@@ -262,7 +304,7 @@ enum MenuBarStatusImage {
 
     private static func color(from rgb: AgentQuotaDisplayRGB) -> NSColor {
         NSColor(
-            calibratedRed: CGFloat(rgb.red),
+            srgbRed: CGFloat(rgb.red),
             green: CGFloat(rgb.green),
             blue: CGFloat(rgb.blue),
             alpha: 1

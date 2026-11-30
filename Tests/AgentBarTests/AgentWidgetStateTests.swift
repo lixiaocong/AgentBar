@@ -13,7 +13,7 @@ func widgetStateDefaultsToNineToFiveForOlderSnapshots() throws {
 func widgetStatePreservesConfiguredWorkingHours() throws {
     let state = AgentWidgetState(
         generatedAt: Date(timeIntervalSince1970: 1_700_000_000), providers: [],
-        workingHours: .init(hours: [9, 10, 11, 13, 14, 15, 16])
+        workingHours: .init(weeklyHours: [[9, 10], [11], [], [14], [9, 16], [12, 13], [23]])
     )
     let encoded = try JSONEncoder().encode(state)
     #expect(try JSONDecoder().decode(AgentWidgetState.self, from: encoded) == state)
@@ -25,7 +25,8 @@ func widgetStateMigratesLegacyWorkingHourRange() throws {
     {"generatedAt":0,"providers":[],"workingHours":{"startHour":10,"endHour":19}}
     """.utf8)
     let state = try JSONDecoder().decode(AgentWidgetState.self, from: json)
-    #expect(state.workingHours.hours == Array(10..<19))
+    #expect(state.workingHours.hours(on: .monday) == Array(10..<19))
+    #expect(state.workingHours.hours(on: .saturday).isEmpty)
 }
 
 @Test

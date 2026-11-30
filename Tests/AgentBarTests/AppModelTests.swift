@@ -13,7 +13,7 @@ func appModelPersistsWorkingHoursAndSharesThemWithMenuBarAndWidget() {
 
     model.addConfiguredAccountDirectory(CodexAppAuthStore.accountDirectory(for: "working-hours-test"), for: .codex)
     model.codexSnapshot = makeSnapshot(provider: .codex, usedPercent: 30, remainingLabel: "70% left")
-    let hours = AgentQuotaWorkingHours(hours: [9, 10, 11, 13, 14, 15, 16])
+    let hours = AgentQuotaWorkingHours(weeklyHours: [[9, 10], [14, 15], [], [11], [9, 16], [12, 13], [23]])
     model.workingHours = hours
 
     #expect(model.statusIconQuotaBars.first?.workingHours == hours)
@@ -27,7 +27,7 @@ func appModelPersistsWorkingHoursAndSharesThemWithMenuBarAndWidget() {
 @MainActor
 func appModelIgnoresInvalidWorkingHoursPreference() {
     let defaults = testDefaults(named: #function)
-    for json in ["invalid", "{\"startHour\":18,\"endHour\":9}", "{\"startHour\":\"nine\"}"] {
+    for json in ["invalid", "{\"startHour\":18,\"endHour\":9}", "{\"startHour\":\"nine\"}", "{\"weeklyHours\":[[9]]}"] {
         defaults.set(Data(json.utf8), forKey: "quotaWorkingHours")
         let model = AppModel(userDefaults: defaults, startImmediately: false)
         #expect(model.workingHours == .default)
@@ -40,11 +40,16 @@ func appModelMigratesWorkingHourRangeAndPersistsBreaks() throws {
     let defaults = testDefaults(named: #function)
     defaults.set(Data("{\"startHour\":10,\"endHour\":19}".utf8), forKey: "quotaWorkingHours")
     let model = AppModel(userDefaults: defaults, startImmediately: false)
-    #expect(model.workingHours.hours == Array(10..<19))
-    model.workingHours = .init(hours: model.workingHours.hours.filter { $0 != 12 })
+    #expect(model.workingHours.hours(on: .monday) == Array(10..<19))
+    model.workingHours.setSelected(false, day: .monday, hour: 12)
+    model.workingHours.setSelected(true, day: .saturday, hour: 10)
     let saved = try #require(defaults.data(forKey: "quotaWorkingHours"))
     let json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
-    #expect(json["hours"] as? [Int] == [10, 11, 13, 14, 15, 16, 17, 18])
+    let week = try #require(json["weeklyHours"] as? [[Int]])
+    #expect(week[0] == [10, 11, 13, 14, 15, 16, 17, 18])
+    #expect(week[1] == Array(10..<19))
+    #expect(week[5] == [10])
+    #expect(json["hours"] == nil)
     #expect(json["startHour"] == nil)
     let reloaded = AppModel(userDefaults: defaults, startImmediately: false)
     #expect(reloaded.workingHours == model.workingHours)

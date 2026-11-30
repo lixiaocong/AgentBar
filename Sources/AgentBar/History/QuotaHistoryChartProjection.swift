@@ -19,6 +19,7 @@ struct QuotaHistoryChartProjection {
         window: QuotaHistoryWindow,
         samples: [QuotaHistorySample],
         isCurrent: Bool,
+        range: QuotaHistoryRange,
         workingHours: AgentQuotaWorkingHours,
         now: Date = Date(),
         calendar: Calendar = .autoupdatingCurrent
@@ -31,9 +32,12 @@ struct QuotaHistoryChartProjection {
         } else {
             nextReset = nil
         }
+        let requestedEnd = range.endDate(relativeTo: now) ?? nextReset ?? observedEnd
+        let end = nextReset.map { min(requestedEnd, $0) } ?? requestedEnd
+        let start = range.startDate(relativeTo: now) ?? samples.first?.sampledAt ?? now
         timeline = QuotaHistoryTimeline(
-            start: samples.first?.sampledAt ?? now,
-            end: nextReset ?? observedEnd,
+            start: start,
+            end: end,
             calendar: calendar
         )
 
@@ -42,14 +46,14 @@ struct QuotaHistoryChartProjection {
         func finish(at end: Date) {
             defer { run.removeAll(keepingCapacity: true) }
             guard let first = run.first, let reset = run.last?.resetsAt,
-                  min(reset, end) > first.sampledAt,
+                  min(reset, end) > max(start, first.sampledAt),
                   let baseline = AgentQuotaBaseline(
                     resetsAt: reset, windowDuration: window.windowDuration,
                     timeZone: calendar.timeZone, workingHours: workingHours
-                  ) else { return }
+                  ), baseline.hasWorkingTime else { return }
             periods.append(Period(
                 id: periods.count,
-                points: baseline.points(in: first.sampledAt...min(reset, end))
+                points: baseline.points(in: max(start, first.sampledAt)...min(reset, end))
             ))
         }
 
@@ -62,7 +66,7 @@ struct QuotaHistoryChartProjection {
                 run.append(sample)
             }
         }
-        finish(at: nextReset ?? observedEnd)
+        finish(at: nextReset == nil ? min(end, observedEnd) : end)
         self.periods = periods
     }
 }

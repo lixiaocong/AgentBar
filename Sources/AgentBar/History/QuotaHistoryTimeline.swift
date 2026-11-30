@@ -52,13 +52,13 @@ struct QuotaHistoryTimeline {
             return date.formatted(.dateTime.hour().minute().second())
         }
         if duration <= 2 * 86_400 {
-            return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+            return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         }
         let label = duration > 300 * 86_400
             ? date.formatted(.dateTime.year().month(.defaultDigits).day())
             : date.formatted(.dateTime.month(.defaultDigits).day())
         if date == domain.upperBound {
-            return label + "\n" + date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+            return label + "\n" + date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         }
         return label
     }

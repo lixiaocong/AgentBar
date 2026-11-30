@@ -45,24 +45,29 @@ enum QuotaHistoryRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func startDate(relativeTo now: Date) -> Date? {
-        let seconds: TimeInterval
+    private var duration: TimeInterval? {
         switch self {
         case .hour:
-            seconds = 60 * 60
+            return 60 * 60
         case .halfDay:
-            seconds = 12 * 60 * 60
+            return 12 * 60 * 60
         case .day:
-            seconds = 24 * 60 * 60
+            return 24 * 60 * 60
         case .week:
-            seconds = 7 * 24 * 60 * 60
+            return 7 * 24 * 60 * 60
         case .month:
-            seconds = 30 * 24 * 60 * 60
+            return 30 * 24 * 60 * 60
         case .all:
             return nil
         }
+    }
 
-        return now.addingTimeInterval(-seconds)
+    func startDate(relativeTo now: Date) -> Date? {
+        duration.map { now.addingTimeInterval(-$0) }
+    }
+
+    func endDate(relativeTo now: Date) -> Date? {
+        duration.map { now.addingTimeInterval($0) }
     }
 }
 

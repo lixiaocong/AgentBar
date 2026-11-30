@@ -24,6 +24,8 @@ final class QuotaHistoryViewModel {
     var windows: [QuotaHistoryWindow] = []
     var seriesByWindowID: [Int64: QuotaHistorySeries] = [:]
     var range: QuotaHistoryRange = .day
+    private(set) var loadedRange: QuotaHistoryRange = .day
+    private(set) var referenceDate = Date()
     var isLoading = false
     var errorMessage: String?
     var deletionError: String?
@@ -111,6 +113,8 @@ final class QuotaHistoryViewModel {
             guard generation == loadGeneration, !Task.isCancelled, selection == query else { return }
             windows = loadedWindows
             seriesByWindowID = loadedSeries
+            loadedRange = selection.range
+            referenceDate = now
             errorMessage = nil
         } catch {
             guard generation == loadGeneration, !Task.isCancelled else { return }

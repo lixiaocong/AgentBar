@@ -6,18 +6,20 @@ import AgentBarCore
 #endif
 
 struct QuotaHistoryChartCard: View {
-    let tint: Color
     let window: QuotaHistoryWindow
     let series: QuotaHistorySeries
     let isCurrent: Bool
     let chartHeight: CGFloat
+    let range: QuotaHistoryRange
+    let referenceDate: Date
     var workingHours: AgentQuotaWorkingHours = .default
 
     private var latest: QuotaHistorySample? { series.samples.last }
 
     var body: some View {
         let projection = QuotaHistoryChartProjection(
-            window: window, samples: series.samples, isCurrent: isCurrent, workingHours: workingHours
+            window: window, samples: series.samples, isCurrent: isCurrent, range: range,
+            workingHours: workingHours, now: referenceDate
         )
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
@@ -41,12 +43,12 @@ struct QuotaHistoryChartCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if latest?.isUnlimited == true {
-                        Text("Unlimited").foregroundStyle(.green)
+                        Text("Unlimited").foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.healthy))
                     } else if let latest, let remaining = latest.remainingPercent {
                         Text("\(Int(remaining.rounded()))% left")
                             .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.color(
                                 for: remaining, resetsAt: latest.resetsAt, windowDuration: window.windowDuration,
-                                now: isCurrent ? Date() : latest.sampledAt, workingHours: workingHours
+                                now: isCurrent ? referenceDate : latest.sampledAt, workingHours: workingHours
                             )))
                     }
                 }
@@ -58,10 +60,13 @@ struct QuotaHistoryChartCard: View {
             if latest != nil,
                series.samples.contains(where: { !$0.isUnlimited && $0.remainingPercent != nil }) {
                 QuotaHistoryPlot(
-                    samples: series.samples, tint: tint, projection: projection,
+                    samples: series.samples, projection: projection,
                     windowDuration: window.windowDuration, workingHours: workingHours
                 )
                 .frame(height: chartHeight)
+                if !projection.periods.isEmpty {
+                    budgetLegend
+                }
             } else {
                 Label(latest?.isUnlimited == true ? "Unlimited during this period" : "No samples in this range",
                       systemImage: latest?.isUnlimited == true ? "infinity" : "clock")
@@ -74,27 +79,94 @@ struct QuotaHistoryChartCard: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
     }
+
+    private var budgetLegend: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                ForEach(QuotaHistoryBudgetBand.allCases) { legendItem($0) }
+            }
+            .fixedSize()
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                GridRow {
+                    legendItem(.surplus)
+                    legendItem(.comfortable)
+                    legendItem(.healthy)
+                }
+                GridRow {
+                    legendItem(.warning)
+                    legendItem(.empty)
+                }
+            }
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func legendItem(_ band: QuotaHistoryBudgetBand) -> some View {
+        Label {
+            Text(band.title)
+        } icon: {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(band.color)
+                .frame(width: 10, height: 10)
+        }
+    }
+}
+
+private enum QuotaHistoryBudgetBand: String, CaseIterable, Identifiable {
+    case surplus, comfortable, healthy, warning, empty
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .surplus: "Behind >3h"
+        case .comfortable: "Behind 1-3h"
+        case .healthy: "On pace"
+        case .warning: "Ahead 1-3h"
+        case .empty: "Ahead >3h"
+        }
+    }
+
+    var color: Color {
+        let state: AgentQuotaDisplayState = switch self {
+        case .surplus: .surplus
+        case .comfortable: .comfortable
+        case .healthy: .healthy
+        case .warning: .warning
+        case .empty: .empty
+        }
+        return Color(historyRGB: AgentQuotaDisplayColor.color(for: state))
+    }
+
+    func bounds(at point: AgentQuotaBaseline.Point) -> ClosedRange<Double> {
+        switch self {
+        case .surplus: point.surplusRemainingPercent...100
+        case .comfortable: point.comfortableRemainingPercent...point.surplusRemainingPercent
+        case .healthy: point.warningRemainingPercent...point.comfortableRemainingPercent
+        case .warning: point.criticalRemainingPercent...point.warningRemainingPercent
+        case .empty: 0...point.criticalRemainingPercent
+        }
+    }
 }
 
 private struct QuotaHistoryPlot: View {
     let samples: [QuotaHistorySample]
-    let tint: Color
     let projection: QuotaHistoryChartProjection
     let windowDuration: TimeInterval?
     let workingHours: AgentQuotaWorkingHours
     let segments: [QuotaHistoryChartSegment]
 
     private var timeline: QuotaHistoryTimeline { projection.timeline }
-
+    private var usageColor: Color { projection.periods.isEmpty ? .primary : .black }
     @State private var selectedTime: Date?
     @FocusState private var focused: Bool
 
     init(
-        samples: [QuotaHistorySample], tint: Color, projection: QuotaHistoryChartProjection,
+        samples: [QuotaHistorySample], projection: QuotaHistoryChartProjection,
         windowDuration: TimeInterval?, workingHours: AgentQuotaWorkingHours
     ) {
         self.samples = samples
-        self.tint = tint
         self.projection = projection
         self.windowDuration = windowDuration
         self.workingHours = workingHours
@@ -115,13 +187,13 @@ private struct QuotaHistoryPlot: View {
                         if let value = sample.remainingPercent {
                             if segment.samples.count == 1 {
                                 PointMark(x: .value("Time", sample.sampledAt), y: .value("Remaining", value))
-                                    .foregroundStyle(tint)
+                                    .foregroundStyle(usageColor)
                                     .symbolSize(28)
                             } else {
                                 LineMark(x: .value("Time", sample.sampledAt), y: .value("Remaining", value),
                                          series: .value("Series", "usage-\(segment.id)"))
                                     .interpolationMethod(.linear)
-                                    .foregroundStyle(tint)
+                                    .foregroundStyle(usageColor)
                                     .lineStyle(StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
                             }
                         }
@@ -129,16 +201,17 @@ private struct QuotaHistoryPlot: View {
                 }
                 ForEach(samples.filter { $0.eventKind == .reset && !$0.isCarriedForward }) { sample in
                     RuleMark(x: .value("Reset", sample.sampledAt))
-                        .foregroundStyle(.green.opacity(0.65))
+                        .foregroundStyle(usageColor)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                         .accessibilityLabel("Confirmed reset")
                 }
-                if projection.nextReset != nil, let latest = samples.last, let remaining = latest.remainingPercent {
+                if timeline.domain.upperBound > projection.observedEnd,
+                   let latest = samples.last, let remaining = latest.remainingPercent {
                     RuleMark(x: .value("Latest observed usage", projection.observedEnd))
                         .foregroundStyle(Color.secondary.opacity(0.5))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     PointMark(x: .value("Time", latest.sampledAt), y: .value("Remaining", remaining))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(usageColor)
                         .symbolSize(30)
                 }
                 if let sample = selectedSample {
@@ -213,21 +286,24 @@ private struct QuotaHistoryPlot: View {
     private var budgetBands: some ChartContent {
         ForEach(projection.periods) { period in
             ForEach(period.points, id: \.date) { point in
-                AreaMark(x: .value("Time", point.date),
-                         yStart: .value("Baseline", point.remainingPercent), yEnd: .value("Remaining", 100),
-                         series: .value("Budget band", "\(period.id)-healthy"))
-                    .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.healthy).opacity(0.13))
+                ForEach(QuotaHistoryBudgetBand.allCases) { band in
+                    let bounds = band.bounds(at: point)
+                    AreaMark(x: .value("Time", point.date),
+                             yStart: .value("Band lower bound", bounds.lowerBound),
+                             yEnd: .value("Band upper bound", bounds.upperBound),
+                             series: .value("Budget band", "\(period.id)-\(band.id)"))
+                        .foregroundStyle(band.color)
+                        .accessibilityHidden(true)
+                }
+                LineMark(x: .value("Time", point.date), y: .value("One hour ahead", point.warningRemainingPercent),
+                         series: .value("Series", "warning-boundary-\(period.id)"))
+                    .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.warning))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
                     .accessibilityHidden(true)
-                AreaMark(x: .value("Time", point.date),
-                         yStart: .value("Critical baseline", point.criticalRemainingPercent),
-                         yEnd: .value("Baseline", point.remainingPercent),
-                         series: .value("Budget band", "\(period.id)-low"))
-                    .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.low).opacity(0.15))
-                    .accessibilityHidden(true)
-                AreaMark(x: .value("Time", point.date),
-                         yStart: .value("Remaining", 0), yEnd: .value("Critical baseline", point.criticalRemainingPercent),
-                         series: .value("Budget band", "\(period.id)-empty"))
-                    .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.empty).opacity(0.13))
+                LineMark(x: .value("Time", point.date), y: .value("Three hours ahead", point.criticalRemainingPercent),
+                         series: .value("Series", "critical-boundary-\(period.id)"))
+                    .foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.empty))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
                     .accessibilityHidden(true)
                 LineMark(x: .value("Time", point.date), y: .value("Baseline", point.remainingPercent),
                          series: .value("Series", "baseline-\(period.id)"))
@@ -247,7 +323,7 @@ private struct QuotaHistoryPlot: View {
         if let remaining = sample.remainingPercent, !sample.isUnlimited {
             rule
             PointMark(x: .value("Time", sample.sampledAt), y: .value("Remaining", remaining))
-                .foregroundStyle(tint)
+                .foregroundStyle(usageColor)
                 .symbolSize(45)
                 .annotation(position: side, spacing: 8, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                     tooltip(for: sample)
@@ -263,7 +339,7 @@ private struct QuotaHistoryPlot: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(sample.recordedAt.formatted(date: .abbreviated, time: .shortened))
             if sample.isUnlimited {
-                Text("Unlimited").font(.headline).foregroundStyle(.green)
+                Text("Unlimited").font(.headline).foregroundStyle(Color(historyRGB: AgentQuotaDisplayColor.healthy))
             } else if let remaining = sample.remainingPercent {
                 Text("\(remaining.formatted(.number.precision(.fractionLength(0...2))))% left")
                     .font(.headline)

@@ -19,12 +19,12 @@ final class AgentBarSettingsWindowController: NSWindowController, NSWindowDelega
             historyManager: historyManager,
             openHistoryAction: openHistoryAction
         )
-            .frame(width: 420)
+            .frame(width: 720)
             .padding(20)
 
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 760),
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 760),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -35,7 +35,7 @@ final class AgentBarSettingsWindowController: NSWindowController, NSWindowDelega
         window.isReleasedWhenClosed = false
         window.contentViewController = hostingController
         window.identifier = NSUserInterfaceItemIdentifier("AgentBarSettingsWindow")
-        window.setContentSize(NSSize(width: 460, height: 760))
+        window.setContentSize(NSSize(width: 760, height: 760))
 
         self.model = model
         super.init(window: window)

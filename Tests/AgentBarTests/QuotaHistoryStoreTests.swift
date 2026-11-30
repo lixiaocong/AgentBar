@@ -646,6 +646,33 @@ func quotaHistoryCarriesPreviousValueAcrossEmptyRange() async throws {
 
 @Test
 @MainActor
+func quotaHistoryNeverExtendsObservedUsageIntoTheFutureHalfOfTheRange() async throws {
+    let fixture = try HistoryStoreFixture(name: #function)
+    defer { fixture.cleanup() }
+    let account = fixture.account(provider: .codex, name: "centered-range")
+    let now = Date(timeIntervalSince1970: 1_800_800_000)
+    for (offset, used) in [(-1800.0, 25.0), (1800.0, 40.0)] {
+        let date = now.addingTimeInterval(offset)
+        _ = try await fixture.store.record(
+            account: account,
+            snapshot: historySnapshot(provider: .codex, usedPercent: used, updatedAt: date),
+            sampledAt: date
+        )
+    }
+    let historyAccount = try #require(await fixture.store.accounts().first)
+    let window = try #require(await fixture.store.windows(for: historyAccount.accountKey).first)
+    let suite = "AgentBarHistoryTests.\(#function).\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let manager = QuotaHistoryManager(store: fixture.store, userDefaults: defaults)
+    let series = try await manager.series(for: window.id, range: .hour, now: now)
+    #expect(series.sampleCount == 1)
+    #expect(series.samples.last?.sampledAt == now)
+    #expect(series.samples.allSatisfy { $0.sampledAt <= now && $0.remainingPercent == 75 })
+}
+
+@Test
+@MainActor
 func historyOnlyShowsFiveHourWindowWhenTheConfiguredAccountReportsIt() async throws {
     let fixture = try HistoryStoreFixture(name: #function)
     defer { fixture.cleanup() }
@@ -672,6 +699,12 @@ func historyOnlyShowsFiveHourWindowWhenTheConfiguredAccountReportsIt() async thr
     model.codexError = "Temporary refresh failure"
     await history.load()
     #expect(Set(history.windows.map(\.metricKey)) == [week.id, five.id])
+    #expect(history.seriesByWindowID.values.allSatisfy { $0.samples.last?.sampledAt == history.referenceDate })
+    history.range = .hour
+    #expect(history.loadedRange == .day)
+    await history.load()
+    #expect(history.loadedRange == .hour)
+    #expect(history.seriesByWindowID.values.allSatisfy { $0.samples.last?.sampledAt == history.referenceDate })
 
     let relaunched = AppModel(userDefaults: defaults, providerAvailabilityResolver: { .none }, historyRecorder: manager,
                               startImmediately: false)

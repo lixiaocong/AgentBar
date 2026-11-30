@@ -151,11 +151,12 @@ struct QuotaHistoryDetailView: View {
                             LazyVGrid(columns: columns, spacing: 16) {
                                 ForEach(viewModel.windows) { window in
                                     QuotaHistoryChartCard(
-                                        tint: account.provider.historyTint,
                                         window: window,
                                         series: viewModel.seriesByWindowID[window.id] ?? .empty,
                                         isCurrent: viewModel.isCurrent(window),
                                         chartHeight: min(320, max(180, geometry.size.height * 0.3)),
+                                        range: viewModel.loadedRange,
+                                        referenceDate: viewModel.referenceDate,
                                         workingHours: viewModel.workingHours
                                     )
                                     .transaction { $0.animation = nil }
@@ -190,7 +191,7 @@ struct QuotaHistoryDetailView: View {
                     .scaledToFit()
                     .frame(width: 30, height: 30)
                     .padding(6)
-                    .background(account.provider.historyTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -204,12 +205,12 @@ struct QuotaHistoryDetailView: View {
                         if let planType = account.planType, !planType.isEmpty {
                             Text(planType)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(account.provider.historyTint)
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(account.provider.historyTint.opacity(0.10), in: Capsule())
+                                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
                         }
                     }
 
@@ -247,17 +248,6 @@ private extension AgentProviderKind {
         case .claude: return "ProviderLogoClaude"
         case .zai: return "ProviderLogoZAI"
         case .junie: return "ProviderLogoJunie"
-        }
-    }
-
-    var historyTint: Color {
-        switch self {
-        case .codex: return .orange
-        case .githubCopilot: return .green
-        case .gemini: return .purple
-        case .claude: return .orange
-        case .zai: return .blue
-        case .junie: return .green
         }
     }
 }

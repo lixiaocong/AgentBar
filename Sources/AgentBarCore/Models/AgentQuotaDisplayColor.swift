@@ -13,7 +13,9 @@ public struct AgentQuotaDisplayRGB: Equatable, Sendable {
 }
 
 public enum AgentQuotaDisplayState: Int, Equatable, Comparable, Sendable {
-    case healthy
+    case surplus = -2
+    case comfortable = -1
+    case healthy = 0
     case warning
     case low
     case empty
@@ -24,7 +26,14 @@ public enum AgentQuotaDisplayState: Int, Equatable, Comparable, Sendable {
 }
 
 public enum AgentQuotaDisplayColor {
-    public static let criticalBaselineFraction = 0.5
+    // Offsets count only selected working time, excluding idle hours and unselected days.
+    public static let surplusTimeOffset: TimeInterval = -3 * 3600
+    public static let comfortableTimeOffset: TimeInterval = -3600
+    public static let warningTimeOffset: TimeInterval = 3600
+    public static let criticalTimeOffset: TimeInterval = 3 * 3600
+    // Opaque sRGB values shared by text, bars, borders, and History bands in every appearance.
+    public static let surplus = AgentQuotaDisplayRGB(red: 0.10, green: 0.48, blue: 0.25)
+    public static let comfortable = AgentQuotaDisplayRGB(red: 0.10, green: 0.64, blue: 0.36)
     public static let healthy = AgentQuotaDisplayRGB(red: 0.20, green: 0.78, blue: 0.35)
     public static let warning = AgentQuotaDisplayRGB(red: 0.88, green: 0.66, blue: 0.08)
     public static let low = AgentQuotaDisplayRGB(red: 1.00, green: 0.58, blue: 0.00)
@@ -91,22 +100,31 @@ public enum AgentQuotaDisplayColor {
         timeZone: TimeZone = .autoupdatingCurrent,
         workingHours: AgentQuotaWorkingHours = .default
     ) -> AgentQuotaDisplayState {
-        guard let baseline = baselineRemainingPercent(
-            resetsAt: resetsAt,
-            windowDuration: windowDuration,
-            now: now,
-            timeZone: timeZone,
-            workingHours: workingHours
-        ) else {
+        guard let resetsAt, resetsAt > now,
+              let baseline = AgentQuotaBaseline(
+                resetsAt: resetsAt, windowDuration: windowDuration,
+                timeZone: timeZone, workingHours: workingHours
+              ) else {
             return state(for: remainingPercent)
         }
 
         let remaining = min(max(remainingPercent, 0), 100)
-        if remaining < baseline * criticalBaselineFraction {
+        if remaining <= 0 { return .empty }
+        guard baseline.hasWorkingTime else { return .healthy }
+        let point = baseline.point(at: now)
+        let boundaryTolerance = 0.000_000_001
+        // Ignore floating-point noise at exact working-hour thresholds.
+        if remaining < point.criticalRemainingPercent - boundaryTolerance {
             return .empty
         }
-        if remaining < baseline {
-            return .low
+        if remaining < point.warningRemainingPercent - boundaryTolerance {
+            return .warning
+        }
+        if remaining > point.surplusRemainingPercent + boundaryTolerance {
+            return .surplus
+        }
+        if remaining > point.comfortableRemainingPercent + boundaryTolerance {
+            return .comfortable
         }
         return .healthy
     }
@@ -126,6 +144,10 @@ public enum AgentQuotaDisplayColor {
 
     public static func color(for state: AgentQuotaDisplayState) -> AgentQuotaDisplayRGB {
         switch state {
+        case .surplus:
+            return surplus
+        case .comfortable:
+            return comfortable
         case .healthy:
             return healthy
         case .warning:

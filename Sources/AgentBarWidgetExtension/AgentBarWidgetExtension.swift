@@ -181,8 +181,6 @@ struct AgentBarDesktopWidget: Widget {
 }
 
 struct AgentBarDesktopWidgetView: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     let entry: AgentBarWidgetEntry
 
     private var selectedProvider: AgentWidgetProviderState? {
@@ -196,10 +194,8 @@ struct AgentBarDesktopWidgetView: View {
     }
 
     var body: some View {
-        let accent = selectedProvider.map { providerStyle(for: $0.provider).tint } ?? Color.green
-
         ZStack {
-            widgetBackground(accent: accent)
+            palette.background
 
             if let selectedProvider {
                 providerContent(selectedProvider)
@@ -217,7 +213,7 @@ struct AgentBarDesktopWidgetView: View {
         }
         .foregroundStyle(palette.primaryText)
         .containerBackground(for: .widget) {
-            widgetBackground(accent: accent)
+            palette.background
         }
     }
 
@@ -231,7 +227,7 @@ struct AgentBarDesktopWidgetView: View {
             if let error = state.errorMessage {
                 Text(error)
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color(agentQuotaRGB: AgentQuotaDisplayColor.empty))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             } else if !metrics.isEmpty {
@@ -277,17 +273,18 @@ struct AgentBarDesktopWidgetView: View {
         _ state: AgentWidgetProviderState,
         headlineMetric: AgentQuotaMetric?
     ) -> some View {
-        let style = providerStyle(for: state.provider)
-        let headlineTint = headlineMetric.map(quotaTint(for:)) ?? style.tint
+        let headlineTint = state.errorMessage == nil
+            ? headlineMetric.map(quotaTint(for:)) ?? .secondary
+            : Color(agentQuotaRGB: AgentQuotaDisplayColor.empty)
 
         return HStack(alignment: .center, spacing: 9) {
-            providerIconBadge(style)
+            providerIconBadge(state.provider, tint: headlineTint)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(state.provider.title)
                         .font(.system(.caption, design: .rounded).weight(.heavy))
-                        .foregroundStyle(style.tint)
+                        .foregroundStyle(headlineTint)
                         .textCase(.uppercase)
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
@@ -566,8 +563,8 @@ struct AgentBarDesktopWidgetView: View {
         return normalized
     }
 
-    private func providerIconBadge(_ style: WidgetProviderStyle) -> some View {
-        Image(style.assetName)
+    private func providerIconBadge(_ provider: AgentProviderKind, tint: Color) -> some View {
+        Image(providerAssetName(for: provider))
             .resizable()
             .renderingMode(.original)
             .scaledToFit()
@@ -576,58 +573,28 @@ struct AgentBarDesktopWidgetView: View {
             .background(palette.pillBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(style.tint.opacity(0.20), lineWidth: 1)
+                    .stroke(tint, lineWidth: 1)
             }
     }
 
-    private func providerStyle(for provider: AgentProviderKind) -> WidgetProviderStyle {
+    private func providerAssetName(for provider: AgentProviderKind) -> String {
         switch provider {
         case .codex:
-            return WidgetProviderStyle(assetName: "ProviderLogoCodex", tint: Color(agentQuotaRGB: AgentQuotaDisplayColor.warning))
+            return "ProviderLogoCodex"
         case .githubCopilot:
-            return WidgetProviderStyle(assetName: "ProviderLogoCopilot", tint: Color(agentQuotaRGB: AgentQuotaDisplayColor.healthy))
+            return "ProviderLogoCopilot"
         case .gemini:
-            return WidgetProviderStyle(assetName: "ProviderLogoGemini", tint: Color(agentQuotaRGB: AgentQuotaDisplayColor.healthy))
+            return "ProviderLogoGemini"
         case .claude:
-            return WidgetProviderStyle(assetName: "ProviderLogoClaude", tint: Color.purple)
+            return "ProviderLogoClaude"
         case .zai:
-            return WidgetProviderStyle(assetName: "ProviderLogoZAI", tint: Color.blue)
+            return "ProviderLogoZAI"
         case .junie:
-            return WidgetProviderStyle(assetName: "ProviderLogoJunie", tint: Color(agentQuotaRGB: AgentQuotaDisplayColor.low))
+            return "ProviderLogoJunie"
         }
     }
 
-    private func widgetBackground(accent: Color) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [palette.backgroundTop, palette.backgroundBottom],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            LinearGradient(
-                colors: [
-                    accent.opacity(colorScheme == .dark ? 0.20 : 0.12),
-                    accent.opacity(colorScheme == .dark ? 0.08 : 0.04)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            LinearGradient(
-                colors: [
-                    Color.white.opacity(colorScheme == .dark ? 0.06 : 0.52),
-                    Color.white.opacity(0)
-                ],
-                startPoint: .top,
-                endPoint: .center
-            )
-        }
-    }
-
-    private var palette: WidgetPalette {
-        WidgetPalette(colorScheme: colorScheme)
-    }
+    private let palette = WidgetPalette()
 }
 
 private extension Color {
@@ -681,36 +648,12 @@ private struct QuotaMetricTitle: View {
     )
 }
 
-private struct WidgetProviderStyle {
-    let assetName: String
-    let tint: Color
-}
-
 private struct WidgetPalette {
-    let backgroundTop: Color
-    let backgroundBottom: Color
-    let pillBackground: Color
-    let primaryText: Color
-    let secondaryText: Color
-    let track: Color
-
-    init(colorScheme: ColorScheme) {
-        if colorScheme == .dark {
-            backgroundTop = Color(red: 0.14, green: 0.16, blue: 0.22)
-            backgroundBottom = Color(red: 0.18, green: 0.21, blue: 0.28)
-            pillBackground = Color.white.opacity(0.12)
-            primaryText = Color.white.opacity(0.98)
-            secondaryText = Color.white.opacity(0.72)
-            track = Color.white.opacity(0.22)
-        } else {
-            backgroundTop = Color(red: 0.985, green: 0.988, blue: 0.995)
-            backgroundBottom = Color(red: 0.945, green: 0.956, blue: 0.976)
-            pillBackground = Color.white.opacity(0.92)
-            primaryText = Color(red: 0.10, green: 0.16, blue: 0.23)
-            secondaryText = Color(red: 0.31, green: 0.39, blue: 0.49)
-            track = Color.black.opacity(0.22)
-        }
-    }
+    let background = Color(nsColor: .controlBackgroundColor)
+    let pillBackground = Color.primary.opacity(0.06)
+    let primaryText = Color.primary
+    let secondaryText = Color.secondary
+    let track = Color.secondary.opacity(0.20)
 }
 
 private extension AgentWidgetState {

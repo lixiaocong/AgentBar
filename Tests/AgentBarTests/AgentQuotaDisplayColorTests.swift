@@ -3,64 +3,26 @@ import Foundation
 import Testing
 
 @Test
-func quotaColorComparesRemainingQuotaWithTimeRemainingBaseline() {
-    let now = quotaColorTestDate("2026-09-04T00:00:00Z")
-    let sevenDays: TimeInterval = 7 * 24 * 60 * 60
-    let resetsInThreeDays = now.addingTimeInterval(3 * 24 * 60 * 60)
-    let baseline = 20.0
-
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 25,
-            resetsAt: resetsInThreeDays,
-            windowDuration: sevenDays,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .healthy
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 15,
-            resetsAt: resetsInThreeDays,
-            windowDuration: sevenDays,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .low
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 9,
-            resetsAt: resetsInThreeDays,
-            windowDuration: sevenDays,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .empty
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: baseline,
-            resetsAt: resetsInThreeDays,
-            windowDuration: sevenDays,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .healthy
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: baseline / 2,
-            resetsAt: resetsInThreeDays,
-            windowDuration: sevenDays,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .low
-    )
+func quotaColorComparesWorkingTimeOffsetsFromTheBaseline() {
+    let now = quotaColorTestDate("2026-09-02T13:00:00Z")
+    let reset = quotaColorTestDate("2026-09-04T17:00:00Z")
+    let cases: [(Double, AgentQuotaDisplayState)] = [
+        (60, .surplus), (57.5, .comfortable), (52.6, .comfortable), (52.5, .healthy), (50, .healthy), (47.5, .healthy),
+        (45, .warning), (42.5, .warning), (40, .empty), (0, .empty),
+    ]
+    for (remaining, expected) in cases {
+        #expect(AgentQuotaDisplayColor.state(
+            for: remaining, resetsAt: reset, windowDuration: 7 * 86_400,
+            now: now, timeZone: quotaColorTestUTC
+        ) == expected)
+    }
 }
 
 @Test
 func quotaColorUsesFiveHourWindowBaseline() {
-    let now = quotaColorTestDate("2026-09-02T12:00:00Z")
+    let now = quotaColorTestDate("2026-09-02T10:00:00Z")
     let fiveHours: TimeInterval = 5 * 60 * 60
-    let reset = now.addingTimeInterval(2.5 * 60 * 60)
+    let reset = quotaColorTestDate("2026-09-02T14:00:00Z")
 
     #expect(
         AgentQuotaDisplayColor.baselineRemainingPercent(
@@ -68,36 +30,15 @@ func quotaColorUsesFiveHourWindowBaseline() {
             windowDuration: fiveHours,
             now: now,
             timeZone: quotaColorTestUTC
-        ) == 50
+        ) == 80
     )
 
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 50,
-            resetsAt: reset,
-            windowDuration: fiveHours,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .healthy
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 49,
-            resetsAt: reset,
-            windowDuration: fiveHours,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .low
-    )
-    #expect(
-        AgentQuotaDisplayColor.state(
-            for: 24,
-            resetsAt: reset,
-            windowDuration: fiveHours,
-            now: now,
-            timeZone: quotaColorTestUTC
-        ) == .empty
-    )
+    for (remaining, expected) in [(60.0, AgentQuotaDisplayState.healthy), (40, .warning), (20, .warning), (10, .empty)] {
+        #expect(AgentQuotaDisplayColor.state(
+            for: remaining, resetsAt: reset, windowDuration: fiveHours,
+            now: now, timeZone: quotaColorTestUTC
+        ) == expected)
+    }
 }
 
 @Test
@@ -119,7 +60,7 @@ func aggregateQuotaUsesAverageBalanceAndEarliestResetAsItsWindowEnd() {
             windowDuration: aggregate.windowDuration,
             now: now,
             timeZone: quotaColorTestUTC
-        ) == .healthy
+        ) == .surplus
     )
     #expect(
         AgentQuotaDisplayColor.baselineRemainingPercent(
@@ -172,7 +113,7 @@ func quotaBaselineIsZeroWhenNoWorkdayRemains() {
         ) == 0)
         #expect(AgentQuotaDisplayColor.state(
             for: 10, resetsAt: reset, windowDuration: duration, now: now, timeZone: quotaColorTestUTC
-        ) == .healthy)
+        ) == (duration > 86_400 ? .surplus : .healthy))
     }
 }
 
@@ -201,8 +142,8 @@ func quotaBaselineAndColorUseTheComputerTimeZone() throws {
     let reset = quotaColorTestDate("2026-09-04T20:00:00Z")
     let shanghai = try #require(TimeZone(identifier: "Asia/Shanghai"))
     let metric = AgentQuotaMetric(
-        id: "window-600", title: "10 hour window", usedPercent: 75,
-        usedLabel: "75% used", remainingLabel: "25% left", resetsAt: reset
+        id: "window-600", title: "10 hour window", usedPercent: 90,
+        usedLabel: "90% used", remainingLabel: "10% left", resetsAt: reset
     )
     let baseline = try #require(AgentQuotaDisplayColor.baselineRemainingPercent(
         resetsAt: reset, windowDuration: metric.windowDuration, now: now, timeZone: shanghai
@@ -214,7 +155,7 @@ func quotaBaselineAndColorUseTheComputerTimeZone() throws {
     #expect(AgentQuotaDisplayColor.color(for: metric, now: now, timeZone: shanghai)
         == AgentQuotaDisplayColor.healthy)
     #expect(AgentQuotaDisplayColor.color(for: metric, now: now, timeZone: quotaColorTestUTC)
-        == AgentQuotaDisplayColor.low)
+        == AgentQuotaDisplayColor.warning)
     #expect(AgentQuotaDisplayColor.baselineRemainingPercent(
         resetsAt: reset, windowDuration: metric.windowDuration, now: now
     ) == AgentQuotaDisplayColor.baselineRemainingPercent(
@@ -352,8 +293,8 @@ func quotaBaselineAndColorsUseCustomWorkingHours() {
     let reset = quotaColorTestDate("2026-09-02T15:00:00Z")
     let hours = AgentQuotaWorkingHours(startHour: 12, endHour: 18)
     let metric = AgentQuotaMetric(
-        id: "window-300", title: "5 hour window", usedPercent: 50,
-        usedLabel: "50% used", remainingLabel: "50% left", resetsAt: reset
+        id: "window-300", title: "5 hour window", usedPercent: 70,
+        usedLabel: "70% used", remainingLabel: "30% left", resetsAt: reset
     )
     #expect(AgentQuotaDisplayColor.baselineRemainingPercent(
         resetsAt: reset, windowDuration: metric.windowDuration, now: now,
@@ -363,11 +304,11 @@ func quotaBaselineAndColorsUseCustomWorkingHours() {
         == AgentQuotaDisplayColor.healthy)
     #expect(AgentQuotaDisplayColor.color(
         for: metric, now: now, timeZone: quotaColorTestUTC, workingHours: hours
-    ) == AgentQuotaDisplayColor.low)
+    ) == AgentQuotaDisplayColor.warning)
     #expect(AgentQuotaDisplayColor.state(
         for: 30, resetsAt: reset, windowDuration: metric.windowDuration,
         now: now, timeZone: quotaColorTestUTC, workingHours: hours
-    ) == .empty)
+    ) == .warning)
 }
 
 @Test
@@ -381,7 +322,7 @@ func quotaBaselineSupportsWorkingUntilMidnight() {
 
 @Test
 func quotaWorkingHoursValidateAndRoundTrip() throws {
-    #expect(AgentQuotaWorkingHours.default.hours == Array(9..<17))
+    #expect(AgentQuotaWorkingHours.default.hours(on: .monday) == Array(9..<17))
     for (start, end) in [(-1, 17), (9, 25), (17, 9), (9, 9), (24, 24)] {
         #expect(AgentQuotaWorkingHours(startHour: start, endHour: end) == .default)
         let json = Data("{\"startHour\":\(start),\"endHour\":\(end)}".utf8)
@@ -468,19 +409,20 @@ func quotaBaselineKeepsBreaksAcrossWeekendAndDST() throws {
 @Test
 func quotaWorkingHoursNormalizeSelectionAndDecodeLegacyRanges() throws {
     let hours = AgentQuotaWorkingHours(hours: [16, 9, 11, 9, 13, 14, 10, 15, -1, 24])
-    #expect(hours.hours == [9, 10, 11, 13, 14, 15, 16])
+    #expect(hours.hours(on: .monday) == [9, 10, 11, 13, 14, 15, 16])
     for selection in [hours, .init(hours: []), .init(hours: [0, 23])] {
         let data = try JSONEncoder().encode(selection)
         #expect(try JSONDecoder().decode(AgentQuotaWorkingHours.self, from: data) == selection)
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(json["hours"] as? [Int] == selection.hours)
+        #expect(json["weeklyHours"] as? [[Int]] == selection.weeklyHours)
+        #expect(json["hours"] == nil)
         #expect(json["startHour"] == nil)
         #expect(json["endHour"] == nil)
     }
     let legacy = Data("{\"startHour\":10,\"endHour\":19}".utf8)
-    #expect(try JSONDecoder().decode(AgentQuotaWorkingHours.self, from: legacy).hours == Array(10..<19))
+    #expect(try JSONDecoder().decode(AgentQuotaWorkingHours.self, from: legacy).hours(on: .monday) == Array(10..<19))
     let migrated = Data("{\"startHour\":9,\"endHour\":17,\"hours\":[9,11,13]}".utf8)
-    #expect(try JSONDecoder().decode(AgentQuotaWorkingHours.self, from: migrated).hours == [9, 11, 13])
+    #expect(try JSONDecoder().decode(AgentQuotaWorkingHours.self, from: migrated).hours(on: .monday) == [9, 11, 13])
 }
 
 private let quotaColorTestUTC = TimeZone(secondsFromGMT: 0)!

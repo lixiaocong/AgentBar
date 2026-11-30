@@ -18,6 +18,8 @@ final class AgentBarStatusController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var hostingController: NSHostingController<MenuBarView>?
+    private var appearanceObservation: NSKeyValueObservation?
+    private var renderedAppearanceName: NSAppearance.Name?
     private var preferredPopoverContentSize = MenuBarView.minimumContentSize
 
     init(
@@ -31,6 +33,14 @@ final class AgentBarStatusController: NSObject {
         super.init()
         configureStatusItem()
         configurePopover()
+        appearanceObservation = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let button = self.statusItem.button,
+                      MenuBarStatusImage.drawingAppearanceName(for: button.effectiveAppearance)
+                        != self.renderedAppearanceName else { return }
+                self.updateStatusItem()
+            }
+        }
         startObservation()
         updateStatusItem()
     }
@@ -85,11 +95,15 @@ final class AgentBarStatusController: NSObject {
 
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
+        renderedAppearanceName = MenuBarStatusImage.drawingAppearanceName(for: button.effectiveAppearance)
 
         statusItem.isVisible = true
         button.title = ""
         button.attributedTitle = NSAttributedString()
-        let image = MenuBarStatusImage.make(bars: model.statusIconQuotaBars)
+        let image = MenuBarStatusImage.make(
+            bars: model.statusIconQuotaBars,
+            menuBarAppearance: button.effectiveAppearance
+        )
         button.image = image
         statusItem.length = ceil(image.size.width)
         button.contentTintColor = nil
