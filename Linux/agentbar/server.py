@@ -142,7 +142,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(key) != 64 or any(c not in "0123456789abcdef" for c in key) or range_name not in RANGES:
                     self.respond(400, {"error": "Invalid account or history range"})
                     return
-                self.respond(200, self.server.collector.history.query(key, RANGES[range_name]))
+                collector = self.server.collector
+                self.respond(200, collector.history.query(key, RANGES[range_name],
+                                                         configured=key in collector.selection.accounts()))
             else:
                 self.respond(404, {"error": "Not found"})
         except Exception:

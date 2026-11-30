@@ -38,7 +38,7 @@
       </div>
     </aside>
     <main>
-      <header class="page-header"><div><p class="eyebrow">YOUR AGENTS, IN VIEW</p><h1 id="page-title">用量概览</h1><p id="page-subtitle" class="muted">关注剩余额度，把精力留给开发。</p></div><div class="header-actions"><button id="refresh" class="secondary">↻ 刷新</button><button id="add-account" class="primary">＋ 添加账户</button></div></header>
+      <header class="page-header"><div><p class="eyebrow">YOUR AGENTS, IN VIEW</p><h1 id="page-title">用量概览</h1><p id="page-subtitle" class="muted">关注剩余额度，把精力留给开发。</p></div><div class="header-actions"><button id="working-hours-button" class="secondary">工作时段</button><button id="refresh" class="secondary">↻ 刷新</button><button id="add-account" class="primary">＋ 添加账户</button></div></header>
       <div id="notice" role="status" hidden></div>
       <div class="summary-grid">
         <div class="summary-card"><span>已添加账户</span><strong id="account-count">—</strong></div>
@@ -48,7 +48,7 @@
       <section id="overview" aria-label="账户用量"><div class="section-heading"><h2>Agent 账户 <span id="account-badge" class="count-badge">0</span></h2><span class="hint">剩余配额 · 服务器实时查询</span></div><div id="account-grid" class="account-grid"></div></section>
       <section id="history" hidden aria-label="用量历史">
         <div class="history-toolbar"><label for="history-account">账户 <select id="history-account"></select></label><div id="ranges" class="segmented" role="group" aria-label="历史时间范围"><button data-range="hour">1h</button><button data-range="halfDay">12h</button><button data-range="day" class="active">1d</button><button data-range="week">7d</button><button data-range="month">30d</button><button data-range="all">全部</button></div></div>
-        <p class="hint history-note">曲线表示剩余配额；虚线标记经后续样本确认的重置。停止采样的账户仍保留历史。</p>
+        <p class="hint history-note">深色曲线是剩余配额，灰色虚线是工作时段基准，深色竖虚线是已确认的重置。</p>
         <div id="history-charts"></div>
       </section>
     </main>
@@ -59,6 +59,18 @@
     <div id="available-accounts"></div>
     <p id="account-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button id="reload-credentials" class="secondary">重新扫描</button><button id="save-accounts" class="primary">添加选中账户</button></div>
+  </dialog>
+  <dialog id="working-hours-dialog" aria-labelledby="working-hours-title">
+    <form id="working-hours-form">
+      <h2 id="working-hours-title">工作时段</h2>
+      <div class="working-hours-toolbar">
+        <span class="muted"><span id="working-hours-zone"></span> · <output id="working-hours-count"></output></span>
+        <button type="button" id="working-hours-default" class="secondary">恢复默认</button>
+        <button type="button" id="working-hours-clear" class="secondary">清空</button>
+      </div>
+      <div class="working-hours-scroll"><table id="working-hours-grid" aria-label="每周工作时段"></table></div>
+      <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" value="save">保存</button></div>
+    </form>
   </dialog>
 </body>
 </html>

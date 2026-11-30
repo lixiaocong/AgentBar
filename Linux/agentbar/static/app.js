@@ -10,6 +10,9 @@ const Q = AgentBarQuotaDisplay;
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const fmt = new Intl.NumberFormat('zh-CN');
 const date = value => value ? new Date(value * 1000).toLocaleString('zh-CN', {hour12: false}) : '—';
+const workingHoursKey = 'agentbar.workingHours';
+let workingHours = Q.defaultWorkingHours;
+try { workingHours = Q.normalizeWorkingHours(JSON.parse(localStorage.getItem(workingHoursKey))); } catch (_) {}
 let currentState = null;
 let view = 'overview';
 let range = 'day';
@@ -41,6 +44,7 @@ function showLogin() {
   $('dashboard').hidden = true;
   $('login').hidden = false;
   if ($('account-dialog').open) $('account-dialog').close();
+  if ($('working-hours-dialog').open) $('working-hours-dialog').close();
 }
 
 function notice(message) {
@@ -48,17 +52,21 @@ function notice(message) {
   $('notice').hidden = !message;
 }
 
-function quotaBar(metric) {
+function quotaBar(metric, now) {
   const remaining = metric.isUnlimited ? 100 : Math.max(0, 100 - metric.usedPercent);
-  const baseline = metric.isUnlimited ? null : Q.baselineRemainingPercent(metric.resetsAt, Q.windowDuration(metric.id, metric.title), nowSeconds());
+  const baseline = metric.isUnlimited ? null : Q.baselineRemainingPercent(metric.resetsAt, Q.windowDuration(metric.id, metric.title), now, workingHours);
   return `<div class="progress" role="meter" aria-label="${escapeHTML(metric.title)}剩余配额" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${remaining}" aria-valuetext="${metric.isUnlimited ? 'Unlimited' : `${remaining.toFixed(1)}% left`}">
     <div class="progress-track"><div class="progress-fill" data-width="${remaining}"></div></div>
-    ${baseline == null ? '' : `<span class="quota-baseline" data-baseline="${baseline}" title="Baseline ${baseline.toFixed(1)}% · 按剩余工作日时间计算"></span>`}</div>`;
+    ${baseline == null ? '' : `<span class="quota-baseline" data-baseline="${baseline}" title="基准 ${baseline.toFixed(1)}% · 按剩余工作时段计算"></span>`}</div>`;
 }
 
-function renderMetric(metric) {
-  return `<div class="metric quota-scope" data-state="${Q.metricState(metric, nowSeconds())}"><div class="metric-heading"><span class="metric-title" title="${escapeHTML(metric.title)}">${escapeHTML(metric.title)}</span><strong class="metric-value">${escapeHTML(Q.compactRemainingLabel(metric.remainingLabel))}</strong></div>
-    ${quotaBar(metric)}<div class="metric-meta"><span>${escapeHTML(metric.usedLabel)}</span>${metric.resetsAt == null ? '' : `<span data-reset-at="${metric.resetsAt}" title="${escapeHTML(date(metric.resetsAt))}">${escapeHTML(Q.resetLabel(metric.resetsAt, nowSeconds()))}</span>`}</div></div>`;
+function metricState(metric, now) {
+  return Q.metricState(metric, now, workingHours);
+}
+
+function renderMetric(metric, now) {
+  return `<div class="metric quota-scope" data-state="${metricState(metric, now)}"><div class="metric-heading"><span class="metric-title" title="${escapeHTML(metric.title)}">${escapeHTML(metric.title)}</span><strong class="metric-value">${escapeHTML(Q.compactRemainingLabel(metric.remainingLabel))}</strong></div>
+    ${quotaBar(metric, now)}<div class="metric-meta"><span>${escapeHTML(metric.usedLabel)}</span>${metric.resetsAt == null ? '' : `<span data-reset-at="${metric.resetsAt}" title="${escapeHTML(date(metric.resetsAt))}">${escapeHTML(Q.resetLabel(metric.resetsAt, now))}</span>`}</div></div>`;
 }
 
 function highlightMetric(snapshot) {
@@ -76,31 +84,31 @@ function renderResetCredits(resetCredits) {
     ${credits.slice(0, 3).map((credit, index) => `<div class="reset-credit-row"><span>Reset ${index + 1}</span><time ${credit.expiresAt == null ? '' : `datetime="${new Date(credit.expiresAt * 1000).toISOString()}"`}>${escapeHTML(creditDate(credit.expiresAt))}</time></div>`).join('')}</section>`;
 }
 
-function renderAccount(account) {
+function renderAccount(account, now) {
   const snap = account.snapshot;
   const highlight = highlightMetric(snap);
-  const state = account.error ? 'empty' : highlight ? Q.metricState(highlight, nowSeconds()) : 'provider';
+  const state = account.error ? 'empty' : highlight ? metricState(highlight, now) : 'neutral';
   const badges = [...new Set((account.provider === 'codex' ? [snap?.spaceLabel, snap?.planType] : [snap?.planType, snap?.spaceLabel])
     .filter(label => label && label.trim() && label.trim().toLowerCase() !== 'prolite'))];
   if (!badges.length && !snap?.metrics.length) badges.push(snap ? 'Ready' : account.error ? 'Error' : 'Loading');
   return `<article class="account-card quota-scope" data-provider="${account.provider}" data-state="${state}"><div class="card-header" title="${snap ? `更新于 ${escapeHTML(date(snap.updatedAt))}` : '尚无成功采样'}"><div class="card-identity"><div class="account-badges">${badges.map(badge => `<span class="plan-pill">${escapeHTML(badge)}</span>`).join('')}</div><h3 class="account-label" title="${escapeHTML(snap?.accountLabel || account.label)}">${escapeHTML(snap?.accountLabel || account.label)}</h3></div><button class="remove-account" data-key="${account.key}" aria-label="移除 ${escapeHTML(account.label)}">移除</button></div>
     ${account.error ? `<p class="card-error error">${escapeHTML(account.error)}${snap ? ' 当前展示上次成功的结果。' : ''}</p>${renderAuthHelp(account.authHelp)}` : ''}
     ${account.historyError ? `<p class="card-error error">${escapeHTML(account.historyError)}</p>` : ''}
-    <div class="metrics">${snap ? (snap.metrics.length ? snap.metrics.map(renderMetric).join('') : `<p class="hint">${escapeHTML(snap.sourceSummary)}</p>`) : '<p class="hint">等待服务器采样…</p>'}</div>
+    <div class="metrics">${snap ? (snap.metrics.length ? snap.metrics.map(metric => renderMetric(metric, now)).join('') : `<p class="hint">${escapeHTML(snap.sourceSummary)}</p>`) : '<p class="hint">等待服务器采样…</p>'}</div>
     ${renderResetCredits(snap?.resetCredits)}</article>`;
 }
 
-function renderProvider(provider, accounts) {
+function renderProvider(provider, accounts, now) {
   const snapshots = accounts.map(account => account.snapshot);
   const aggregates = Q.completeAggregates(snapshots).slice(0, 2);
   const highlight = snapshots.map(highlightMetric).filter(Boolean).sort((a, b) => b.usedPercent - a.usedPercent)[0];
-  let state = highlight ? Q.metricState(highlight, nowSeconds()) : 'provider';
-  if (aggregates.length) state = aggregates.map(metric => Q.metricState(metric, nowSeconds())).sort((a, b) => Q.ranks[b] - Q.ranks[a])[0];
+  let state = highlight ? metricState(highlight, now) : 'neutral';
+  if (aggregates.length) state = aggregates.map(metric => metricState(metric, now)).sort((a, b) => Q.ranks[b] - Q.ranks[a])[0];
   if (accounts.some(account => account.error)) state = 'empty';
   const [eyebrow, title] = providerStyles[provider];
-  const summary = aggregates.length ? `<span class="summary-caption">TOTAL LEFT</span>${aggregates.map(metric => `<div class="provider-total quota-scope" data-state="${Q.metricState(metric, nowSeconds())}"><div><span title="${escapeHTML(metric.title)}">${escapeHTML(metric.title.replace(/(\d+) (day|hour|minute)s? window/ig, (_, count, unit) => count + unit[0]))}</span><strong>${metric.isUnlimited ? 'Unlimited' : `${Number(metric.remainingPercent.toFixed(2))}%`}</strong></div>${quotaBar(metric)}</div>`).join('')}` :
+  const summary = aggregates.length ? `<span class="summary-caption">TOTAL LEFT</span>${aggregates.map(metric => `<div class="provider-total quota-scope" data-state="${metricState(metric, now)}"><div><span title="${escapeHTML(metric.title)}">${escapeHTML(metric.title.replace(/(\d+) (day|hour|minute)s? window/ig, (_, count, unit) => count + unit[0]))}</span><strong>${metric.isUnlimited ? 'Unlimited' : `${Number(metric.remainingPercent.toFixed(2))}%`}</strong></div>${quotaBar(metric, now)}</div>`).join('')}` :
     `<strong class="provider-remaining">${highlight ? `${Math.round(100 - highlight.usedPercent)}%` : snapshots.some(Boolean) ? 'Ready' : accounts.some(account => account.error) ? '!' : '…'}</strong><span class="summary-caption">${highlight ? 'remaining' : snapshots.some(Boolean) ? 'linked' : accounts.some(account => account.error) ? 'error' : 'loading'}</span>`;
-  return `<section class="provider-column quota-scope" data-provider="${provider}" data-state="${state}" aria-label="${escapeHTML(title)}"><header class="provider-header"><div class="provider-icon">${providerIcon(provider)}</div><div class="provider-identity"><span class="provider-eyebrow">${eyebrow}</span><h3>${title}</h3><span class="provider-account-count">${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}</span></div><div class="provider-summary">${summary}</div></header>${accounts.map(renderAccount).join('')}</section>`;
+  return `<section class="provider-column quota-scope" data-provider="${provider}" data-state="${state}" aria-label="${escapeHTML(title)}"><header class="provider-header"><div class="provider-icon">${providerIcon(provider)}</div><div class="provider-identity"><span class="provider-eyebrow">${eyebrow}</span><h3>${title}</h3><span class="provider-account-count">${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}</span></div><div class="provider-summary">${summary}</div></header>${accounts.map(account => renderAccount(account, now)).join('')}</section>`;
 }
 
 function applyQuotaBars() {
@@ -127,8 +135,13 @@ function renderState(state) {
   $('sampling-state').textContent = accounts.length ? (errors === accounts.length ? '采样异常' : errors ? '部分异常' : '持续记录中') : '等待添加';
   $('sampling-state').title = `每 ${state.interval} 秒查询 · ${errors ? `${errors} 个账户异常` : '服务端独立采样'}`;
   notice(state.errors.join(' '));
+  renderAccounts(accounts);
+}
+
+function renderAccounts(accounts) {
+  const now = nowSeconds();
   const providers = [...new Set(accounts.map(account => account.provider))];
-  $('account-grid').innerHTML = accounts.length ? providers.map(provider => renderProvider(provider, accounts.filter(account => account.provider === provider))).join('') :
+  $('account-grid').innerHTML = accounts.length ? providers.map(provider => renderProvider(provider, accounts.filter(account => account.provider === provider), now)).join('') :
     `<div class="empty-state"><div class="empty-icon" aria-hidden="true">▥</div><h2>把你的 Agent 加进来</h2><p>从服务器已有的 CLI 凭据中选择账户，开始持续记录用量。</p><button id="empty-add" class="primary">＋ 添加第一个账户</button></div>`;
   applyQuotaBars();
 }
@@ -185,25 +198,47 @@ async function loadHistoryAccounts() {
   $('history-account').innerHTML = accounts.map(account => `<option value="${account.key}" data-provider="${account.provider}">${escapeHTML(names[account.provider])} · ${escapeHTML(account.label)}${active.has(account.key) ? '' : '（已停止采样）'}</option>`).join('');
   if (accounts.some(account => account.key === selected)) $('history-account').value = selected;
   if (!accounts.length) {
+    historyData = null;
     $('history-charts').innerHTML = '<div class="empty-state"><h2>历史记录从首次成功采样开始</h2><p>添加本地账户后，服务器会持续记录用量变化。关闭浏览器不会中断采样。</p></div>';
     return;
   }
   await loadHistory();
 }
 
-function chart(window, start, end, width = 800) {
+const budgetBands = [
+  ['surplus', '慢超过 3h', p => p.surplus, () => 100],
+  ['comfortable', '慢 1–3h', p => p.comfortable, p => p.surplus],
+  ['healthy', '符合进度', p => p.warning, p => p.comfortable],
+  ['warning', '快 1–3h', p => p.critical, p => p.warning],
+  ['empty', '快超过 3h', () => 0, p => p.critical],
+];
+
+function historyChart(window, now, rangeStart, width) {
   const rows = window.samples;
-  if (!rows.length) return `<article class="chart-card"><h3>${escapeHTML(window.title)}</h3><p class="hint">此时间范围内没有记录。</p></article>`;
+  const {start, end, observedEnd, nextReset, periods, segments} = Q.projectHistory(
+    rows, window.duration, window.isCurrent, now, workingHours, rangeStart);
+  const latest = rows[rows.length - 1];
+  const remaining = latest && Number.isFinite(latest.used) ? 100 - latest.used / 100 : null;
+  const color = latest?.unlimited ? 'healthy' : Q.stateFor(remaining, latest?.resets_at, window.duration,
+    window.isCurrent ? now : latest?.sampled_at, workingHours);
+  const heading = `<article class="chart-card"><div class="chart-heading"><div><h3>${escapeHTML(window.title)}</h3>
+    ${window.isCurrent ? '' : '<span class="history-reset">已停止报告</span>'}
+    ${nextReset == null ? '' : `<span class="history-reset" data-reset-at="${nextReset}" title="${escapeHTML(date(nextReset))}">${escapeHTML(Q.resetLabel(nextReset, nowSeconds()))}</span>`}</div>
+    <div class="chart-summary"><small${latest ? ` title="最近记录：${escapeHTML(date(latest.recorded_at ?? latest.sampled_at))}"` : ''}>${fmt.format(window.sampleCount)} 条记录</small>
+    ${latest?.unlimited || remaining != null ? `<strong data-state="${color}">${latest.unlimited ? 'Unlimited' : `${Math.round(remaining)}% left`}</strong>` : ''}</div></div>`;
+  if (!segments.length) {
+    return `${heading}<p class="hint">${latest?.unlimited ? '此时间范围内配额不限。' : '此时间范围内没有记录。'}</p></article>`;
+  }
   const W = Math.max(200, width);
   const H = Math.round(Math.max(180, Math.min(320, globalThis.innerHeight * .3)));
-  const left = 45, right = 12, top = 38, bottom = 28;
-  // 新账户只展示已有观测的时间段，避免少量记录挤在整天坐标轴的末端。
-  const min = Math.max(start ?? rows[0].sampled_at, rows[0].sampled_at);
-  const span = Math.max(1, end - min);
-  const x = t => left + Math.max(0, Math.min(1, (t - min) / span)) * (W - left - right);
+  const left = 45, right = 12, top = 38;
+  const span = end - start;
+  const multiDay = span > 2 * 86400;
+  const bottom = multiDay ? 41 : 28;
+  const x = t => left + Math.max(0, Math.min(1, (t - start) / span)) * (W - left - right);
   const y = used => top + Math.min(100, Math.max(0, used / 100)) / 100 * (H - top - bottom);
-  const days = Q.calendarDays(min, min + span);
-  const today = Q.calendarDays(nowSeconds(), nowSeconds() + 1)[0]?.date;
+  const days = Q.calendarDays(start, end);
+  const today = Q.calendarDays(now, now + 1)[0]?.date;
   const dayBands = days.map(day => {
     const dayWidth = x(day.end) - x(day.start);
     const isToday = day.date === today;
@@ -213,35 +248,58 @@ function chart(window, start, end, width = 800) {
     return `<g class="chart-day${isToday ? ' chart-day-today' : ''}" data-date="${day.date}" data-day-type="${day.isWeekend ? 'weekend' : 'weekday'}"><title>${day.date} ${day.weekday} · ${day.isWeekend ? '周末' : '工作日'}${isToday ? ' · 今天' : ''}</title>
       <rect class="chart-day-band" x="${x(day.start)}" y="6" width="${dayWidth}" height="${H - bottom - 6}"/>
       <rect class="chart-day-header" x="${x(day.start)}" y="6" width="${dayWidth}" height="24"/>
-      ${label ? `<text class="chart-day-label" x="${x(day.start) + dayWidth / 2}" y="22" text-anchor="middle">${escapeHTML(label)}</text>` : ''}
-      ${day.start > min ? `<line class="chart-day-boundary" x1="${x(day.start)}" x2="${x(day.start)}" y1="6" y2="${H - bottom}"/>` : ''}</g>`;
+      ${label ? `<text class="chart-day-label" x="${x(day.start) + dayWidth / 2}" y="22" text-anchor="middle">${escapeHTML(label)}</text>` : ''}</g>`;
   }).join('');
-  let line = `M ${x(rows[0].sampled_at)} ${y(rows[0].used)}`;
-  for (const row of rows.slice(1)) line += ` ${row.event === 'reset' ? 'M' : 'L'} ${x(row.sampled_at)} ${y(row.used)}`;
-  const latest = rows[rows.length - 1];
+  const dayBoundaries = days.slice(1).map(day => `<line class="chart-day-boundary" x1="${x(day.start)}" x2="${x(day.start)}" y1="6" y2="${H - bottom}"/>`).join('');
+  const point = (row, className = 'chart-point') => `<circle class="${className}" cx="${x(row.sampled_at)}" cy="${y(row.used)}" r="3"/>`;
+  const usage = segments.map(segment => {
+    if (segment.length === 1) return point(segment[0]);
+    const observed = segment.filter(row => !row.tail);
+    const line = observed.map((row, index) => `${index ? 'L' : 'M'} ${x(row.sampled_at)} ${y(row.used)}`).join(' ');
+    const last = segment[segment.length - 1];
+    const carried = last.tail ? `<path class="chart-line chart-carried-line" d="M ${x(segment[segment.length - 2].sampled_at)} ${y(last.used)} H ${x(last.sampled_at)}"/>` : '';
+    return (observed.length === 1 ? point(observed[0]) : `<path class="chart-line" d="${line}"/>`) + carried;
+  }).join('');
+  const remainingY = value => y((100 - value) * 100);
+  const budget = periods.map(points => {
+    const curve = (points, value) => points.map(p => `${x(p.time)},${remainingY(value(p))}`).join(' ');
+    const reverse = [...points].reverse();
+    const areas = budgetBands.map(([state, , lower, upper]) =>
+      `<polygon class="chart-budget-band" data-state="${state}" points="${curve(points, upper)} ${curve(reverse, lower)}"/>`).join('');
+    return areas + `<polyline class="chart-budget-boundary" data-state="warning" points="${curve(points, p => p.warning)}"/>
+      <polyline class="chart-budget-boundary" data-state="empty" points="${curve(points, p => p.critical)}"/>
+      <polyline class="chart-budget-baseline" points="${curve(points, p => p.remaining)}"/>`;
+  }).join('');
   const grid = [0, 25, 50, 75, 100].map(p => `<line class="chart-grid" x1="${left}" x2="${W - right}" y1="${y((100 - p) * 100)}" y2="${y((100 - p) * 100)}"/><text class="chart-label" x="${left - 8}" y="${y((100 - p) * 100) + 4}" text-anchor="end">${p}%</text>`).join('');
   const resets = rows.filter(row => row.event === 'reset').map(row => `<line class="reset-line" x1="${x(row.sampled_at)}" x2="${x(row.sampled_at)}" y1="${top}" y2="${H - bottom}"><title>已确认重置 ${escapeHTML(date(row.sampled_at))}</title></line>`).join('');
-  const tickTimes = span <= 2 * 86400 ? (W < 500 ? [0, .5, 1] : [0, .25, .5, .75, 1]).map(fraction => min + span * fraction) : [min];
-  if (span > 2 * 86400) {
+  const observed = rows.find(row => row.sampled_at === (latest.recorded_at ?? latest.sampled_at));
+  const observedMarker = end > observedEnd && observed && !observed.unlimited && Number.isFinite(observed.used) ?
+    `<line class="chart-observed-line" x1="${x(observed.sampled_at)}" x2="${x(observed.sampled_at)}" y1="${top}" y2="${H - bottom}"/>${point(observed, 'chart-point chart-observed-point')}` : '';
+  const tickTimes = multiDay ? [start] : (W < 500 ? [0, .5, 1] : [0, .25, .5, .75, 1]).map(fraction => start + span * fraction);
+  if (multiDay) {
     const spacing = span > 300 * 86400 ? 90 : 65;
     for (const day of days.slice(1)) {
+      if (day.end > end) break;
       if (x(day.start) - x(tickTimes[tickTimes.length - 1]) >= spacing && x(end) - x(day.start) >= spacing) tickTimes.push(day.start);
     }
     tickTimes.push(end);
   }
   const ticks = tickTimes.map((t, index) => {
-    const options = span > 2 * 86400 ? {month: 'numeric', day: 'numeric', ...(span > 300 * 86400 ? {year: 'numeric'} : {})} : {hour: '2-digit', minute: '2-digit', hour12: false};
-    const label = new Date(t * 1000).toLocaleString('zh-CN', options);
-    return `<text class="chart-label" x="${x(t)}" y="${H - 7}" text-anchor="${index === 0 ? 'start' : index === tickTimes.length - 1 ? 'end' : 'middle'}">${escapeHTML(label)}</text>`;
+    const clock = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
+    const options = multiDay ? {month: 'numeric', day: 'numeric', ...(span > 300 * 86400 ? {year: 'numeric'} : {})} :
+      {...clock, ...(span < 120 ? {second: '2-digit'} : {})};
+    const time = new Date(t * 1000);
+    const last = index === tickTimes.length - 1;
+    const clockLabel = multiDay && last ? `<tspan x="${x(t)}" dy="13">${escapeHTML(time.toLocaleTimeString('zh-CN', clock))}</tspan>` : '';
+    return `<text class="chart-label" x="${x(t)}" y="${H - bottom + 19}" text-anchor="${index === 0 ? 'start' : last ? 'end' : 'middle'}">${escapeHTML(time.toLocaleString('zh-CN', options))}${clockLabel}</text>`;
   }).join('');
-  const points = rows.map(row => `<circle class="${rows.length === 1 ? 'chart-point' : 'chart-hit-point'}" cx="${x(row.sampled_at)}" cy="${y(row.used)}" r="${rows.length === 1 ? 3 : 4}"><title>${escapeHTML(date(row.recorded_at || row.sampled_at))} · ${escapeHTML(row.remaining_label)}${row.event === 'carry' ? '（延续此前记录）' : ''}</title></circle>`).join('');
-  const provider = $('history-account').selectedOptions[0]?.dataset.provider || 'codex';
-  const remaining = 100 - latest.used / 100;
-  return `<article class="chart-card" data-history-provider="${provider}"><div class="chart-heading"><div><h3>${escapeHTML(window.title)}</h3>${latest.resets_at > nowSeconds() ? `<span class="history-reset" data-reset-at="${latest.resets_at}" title="${escapeHTML(date(latest.resets_at))}">${escapeHTML(Q.resetLabel(latest.resets_at, nowSeconds()))}</span>` : ''}</div><div class="chart-summary"><small title="最近记录：${escapeHTML(date(latest.recorded_at || latest.sampled_at))}">${fmt.format(window.sampleCount)} 条记录</small><strong data-state="${Q.stateFor(remaining)}">${latest.unlimited ? 'Unlimited' : `${Math.round(remaining)}% left`}</strong></div></div>
-    <div class="history-plot"><svg class="history-chart" viewBox="0 0 ${W} ${H}" data-start="${min}" data-end="${end}" tabindex="0" role="img" aria-label="${escapeHTML(window.title)}剩余配额历史，按本地工作日和周末分色，可使用左右方向键查看采样点" aria-describedby="history-tooltip-${window.id}"><title>${escapeHTML(window.title)}剩余配额历史</title>${dayBands}${grid}<path class="chart-line" d="${line}"/>${resets}${points}${ticks}
+  const legend = periods.length ? `<ul class="chart-legend" aria-label="配额消耗速度">${budgetBands.map(([state, label]) =>
+    `<li data-state="${state}">${label}</li>`).join('')}</ul>` : '';
+  return `${heading}
+    <div class="history-plot"><svg class="history-chart${periods.length ? ' has-budget' : ''}" viewBox="0 0 ${W} ${H}" data-start="${start}" data-end="${end}" data-observed-end="${observedEnd}" tabindex="0" role="img" aria-label="${escapeHTML(window.title)}剩余配额历史，可使用左右方向键查看采样点" aria-describedby="history-tooltip-${window.id}"><title>${escapeHTML(window.title)}剩余配额历史</title>${dayBands}${budget}${dayBoundaries}${grid}${usage}${resets}${observedMarker}${ticks}
       <g class="chart-selection" hidden aria-hidden="true"><line class="chart-selection-line" y1="${top}" y2="${H - bottom}"/><circle class="chart-selection-point" r="4"/></g>
       <rect class="chart-hover-surface" x="${left}" y="${top}" width="${W - left - right}" height="${H - top - bottom}"/></svg>
-      <div id="history-tooltip-${window.id}" class="chart-tooltip" role="tooltip" aria-live="polite" hidden></div></div></article>`;
+      <div id="history-tooltip-${window.id}" class="chart-tooltip" role="tooltip" aria-live="polite" hidden></div></div>${legend}</article>`;
 }
 
 function bindHistoryHover(card, window) {
@@ -256,8 +314,9 @@ function bindHistoryHover(card, window) {
   const bounds = {left: surface.x.baseVal.value, top: surface.y.baseVal.value,
     width: surface.width.baseVal.value, height: surface.height.baseVal.value};
   const start = Number(svg.dataset.start), end = Number(svg.dataset.end);
-  const span = Math.max(1, end - start);
-  const rows = window.samples;
+  const span = end - start;
+  const observedX = bounds.left + (Number(svg.dataset.observedEnd) - start) / span * bounds.width;
+  const rows = window.samples.filter(row => !row.gap);
   let selected = -1;
 
   function hide() {
@@ -269,19 +328,23 @@ function bindHistoryHover(card, window) {
 
   function show(index) {
     const row = rows[index];
-    const remaining = Math.max(0, 100 - row.used / 100);
+    const remaining = Number.isFinite(row.used) ? Math.max(0, 100 - row.used / 100) : null;
     const x = bounds.left + Math.max(0, Math.min(1, (row.sampled_at - start) / span)) * bounds.width;
-    const y = bounds.top + (100 - remaining) / 100 * bounds.height;
+    const y = remaining == null || row.unlimited ? bounds.top : bounds.top + (100 - remaining) / 100 * bounds.height;
     rule.setAttribute('x1', x); rule.setAttribute('x2', x);
     point.setAttribute('cx', x); point.setAttribute('cy', y);
+    point.toggleAttribute('hidden', row.unlimited || remaining == null);
     selection.removeAttribute('hidden');
     tooltip.hidden = false;
     if (selected !== index) {
-      tooltip.dataset.state = row.unlimited ? 'healthy' : Q.stateFor(remaining);
-      const value = row.unlimited ? 'Unlimited' : `${Number(remaining.toFixed(2))}%`;
-      tooltip.innerHTML = `<time datetime="${new Date((row.recorded_at || row.sampled_at) * 1000).toISOString()}">${escapeHTML(date(row.recorded_at || row.sampled_at))}</time>
+      const recordedAt = row.recorded_at ?? row.sampled_at;
+      tooltip.dataset.state = row.unlimited ? 'healthy' : Q.stateFor(remaining, row.resets_at, window.duration, row.sampled_at, workingHours);
+      const value = row.unlimited ? 'Unlimited' : remaining == null ? '—' : `${Number(remaining.toFixed(2))}%`;
+      tooltip.innerHTML = `<time datetime="${new Date(recordedAt * 1000).toISOString()}">${escapeHTML(date(recordedAt))}</time>
         <div class="chart-tooltip-value"><span>剩余配额</span><strong>${value}</strong></div>
         <div class="chart-tooltip-labels">${escapeHTML(row.remaining_label || '')}${row.used_label && row.used_label !== row.remaining_label ? `<span>${escapeHTML(row.used_label)}</span>` : ''}</div>
+        ${row.resets_at == null ? '' : `<span class="chart-tooltip-carry">计划重置 ${escapeHTML(date(row.resets_at))}</span>`}
+        ${row.event === 'reset' ? '<span class="chart-tooltip-carry">已确认重置</span>' : ''}
         ${row.event === 'carry' ? '<span class="chart-tooltip-carry">延续此前采样</span>' : ''}`;
       selected = index;
     }
@@ -299,7 +362,7 @@ function bindHistoryHover(card, window) {
     const x = (clientX - box.left) / box.width * svg.viewBox.baseVal.width;
     const y = (clientY - box.top) / box.height * svg.viewBox.baseVal.height;
     // 浏览器指针和 SVG 坐标有亚像素舍入，端点保留半像素命中容差。
-    if (x < bounds.left - .5 || x > bounds.left + bounds.width + .5 || y < bounds.top - .5 || y > bounds.top + bounds.height + .5) return hide();
+    if (x < bounds.left - .5 || x > observedX + .5 || y < bounds.top - .5 || y > bounds.top + bounds.height + .5) return hide();
     const time = start + Math.max(0, Math.min(1, (x - bounds.left) / bounds.width)) * span;
     const index = rows.reduce((nearest, row, i) => Math.abs(row.sampled_at - time) < Math.abs(rows[nearest].sampled_at - time) ? i : nearest, 0);
     historyHover = {windowID: window.id, clientX, clientY};
@@ -332,11 +395,15 @@ function renderHistoryCharts(data) {
   const hovered = historyHover;
   const focusedTooltip = document.activeElement?.classList.contains('history-chart')
     ? document.activeElement.getAttribute('aria-describedby') : null;
-  container.innerHTML = data.windows.map(window => chart(window, data.start, data.end)).join('');
+  if (!data.windows.length) {
+    container.innerHTML = '<div class="empty-state"><h2>没有可显示的配额窗口</h2></div>';
+    return;
+  }
+  container.innerHTML = data.windows.map(() => '<article class="chart-card"></article>').join('');
   Array.from(container.children).forEach((card, index) => {
     const style = getComputedStyle(card);
     const width = card.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    card.outerHTML = chart(data.windows[index], data.start, data.end, width);
+    card.outerHTML = historyChart(data.windows[index], data.end, data.start, width);
   });
   // 替换旧 SVG 时 blur 会清掉交互状态；刷新后恢复原来的选点和键盘焦点。
   historyHover = hovered;
@@ -349,7 +416,7 @@ async function loadHistory() {
   if (!account) return;
   const requestId = ++historyRequest;
   const data = await api(`/api/history?account=${encodeURIComponent(account)}&range=${range}`);
-  if (requestId !== historyRequest || view !== 'history') return;
+  if (requestId !== historyRequest || view !== 'history' || $('history-account').value !== account) return;
   historyData = data;
   renderHistoryCharts(data);
 }
@@ -377,6 +444,119 @@ $('login-form').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 $('add-account').addEventListener('click', openAccounts);
+
+function bindWorkingHours() {
+  const grid = $('working-hours-grid');
+  const dialog = $('working-hours-dialog');
+  const hours = Array.from({length: 24}, (_, hour) => hour);
+  const pad = hour => String(hour).padStart(2, '0');
+  grid.innerHTML = `<thead><tr><td></td>${hours.map(hour => `<th scope="col">${pad(hour)}</th>`).join('')}</tr></thead>
+    <tbody>${Q.weekdays.map((label, day) => `<tr><th scope="row">${label}</th>${hours.map(hour => {
+      const name = `${label} ${pad(hour)}:00–${pad(hour + 1)}:00`;
+      return `<td><button type="button" data-day="${day}" data-hour="${hour}" tabindex="-1"
+        aria-label="${name}" title="${name}" aria-pressed="false"></button></td>`;
+    }).join('')}</tr>`).join('')}</tbody>`;
+  const buttons = Array.from(grid.querySelectorAll('button'));
+  const buttonAt = (day, hour) => buttons[day * 24 + hour];
+  const cell = button => ({day: Number(button.dataset.day), hour: Number(button.dataset.hour)});
+  let draft = workingHours;
+  let drag = null;
+  let mouseHandled = false;
+
+  function renderDraft(schedule) {
+    draft = schedule;
+    for (const button of buttons) {
+      const {day, hour} = cell(button);
+      button.setAttribute('aria-pressed', draft[day].includes(hour));
+    }
+    $('working-hours-count').textContent = `${draft.reduce((total, hours) => total + hours.length, 0)} 小时 / 周`;
+  }
+
+  function paint(original, anchor, target, selected) {
+    renderDraft(original.map((hours, index) => {
+      if (index < Math.min(anchor.day, target.day) || index > Math.max(anchor.day, target.day)) return hours;
+      const next = new Set(hours);
+      for (let hour = Math.min(anchor.hour, target.hour); hour <= Math.max(anchor.hour, target.hour); hour++) {
+        if (selected) next.add(hour);
+        else next.delete(hour);
+      }
+      return [...next].sort((a, b) => a - b);
+    }));
+  }
+
+  grid.addEventListener('focusin', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    grid.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
+    button.tabIndex = 0;
+  });
+  grid.addEventListener('keydown', event => {
+    const offsets = {ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
+    const button = event.target.closest('button');
+    const offset = offsets[event.key];
+    if (!button || !offset) return;
+    event.preventDefault();
+    const {day, hour} = cell(button);
+    const [row, column] = offset;
+    buttonAt(Math.max(0, Math.min(6, day + row)), Math.max(0, Math.min(23, hour + column))).focus();
+  });
+  grid.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || (event.detail > 0 && mouseHandled)) return;
+    const anchor = cell(button);
+    paint(draft, anchor, anchor, !draft[anchor.day].includes(anchor.hour));
+  });
+  grid.addEventListener('pointerdown', event => {
+    const button = event.target.closest('button');
+    mouseHandled = false;
+    if (!button || event.pointerType !== 'mouse' || event.button !== 0) return;
+    mouseHandled = true;
+    event.preventDefault();
+    button.focus({preventScroll: true});
+    const anchor = cell(button);
+    drag = {id: event.pointerId, original: draft, anchor, target: anchor,
+      selected: !draft[anchor.day].includes(anchor.hour)};
+    grid.setPointerCapture(event.pointerId);
+    paint(drag.original, anchor, anchor, drag.selected);
+  });
+  grid.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('button[data-hour]');
+    if (!hit || !grid.contains(hit)) return;
+    const target = cell(hit);
+    if (target.day === drag.target.day && target.hour === drag.target.hour) return;
+    drag.target = target;
+    paint(drag.original, drag.anchor, target, drag.selected);
+  });
+  grid.addEventListener('pointerup', event => {
+    if (drag?.id === event.pointerId) drag = null;
+  });
+  grid.addEventListener('lostpointercapture', event => {
+    if (drag?.id !== event.pointerId) return;
+    renderDraft(drag.original);
+    drag = null;
+  });
+
+  $('working-hours-button').addEventListener('click', () => {
+    renderDraft(workingHours);
+    dialog.showModal();
+  });
+  $('working-hours-zone').textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  $('working-hours-default').addEventListener('click', () => renderDraft(Q.defaultWorkingHours));
+  $('working-hours-clear').addEventListener('click', () => renderDraft(Q.normalizeWorkingHours([])));
+  $('working-hours-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (event.submitter?.value === 'save') {
+      workingHours = draft;
+      try { localStorage.setItem(workingHoursKey, JSON.stringify(workingHours)); } catch (_) {}
+      if (currentState) renderAccounts(currentState.accounts);
+      if (view === 'history' && historyData) renderHistoryCharts(historyData);
+    }
+    dialog.close();
+  });
+  buttonAt(0, 9).tabIndex = 0;
+}
+bindWorkingHours();
 $('close-dialog').addEventListener('click', () => $('account-dialog').close());
 $('reload-credentials').addEventListener('click', scanAccounts);
 $('save-accounts').addEventListener('click', async () => {

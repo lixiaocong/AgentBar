@@ -58,8 +58,9 @@ class ProviderTests(unittest.TestCase):
         self.assert_metrics(result, fixture("expected/codex-team.json"))
         data["additional_rate_limits"] = [{"limit_name": "GPT Reserve", "rate_limit": data["rate_limit"]}]
         result = decode_codex(data, "Account test")
-        self.assertEqual(len(result["metrics"]), 4)
+        self.assertEqual(len(result["metrics"]), 3)
         self.assertFalse(result["metrics"][2]["participatesInOverallQuotaStatus"])
+        self.assertNotIn("additional-1-window-10080", [item["id"] for item in result["metrics"]])
         with self.assertRaises(ProviderError):
             decode_codex({}, "Test")
 
@@ -101,6 +102,17 @@ class ProviderTests(unittest.TestCase):
         reserve = decode_codex(data, "Test")["metrics"][2]
         self.assertTrue(reserve["title"].startswith("GPT Reserve"))
         self.assertFalse(reserve["participatesInOverallQuotaStatus"])
+
+    def test_codex_pro_filters_monthly_windows_from_usage(self):
+        data = {"rate_limit": {"primary_window": {
+            "used_percent": 90, "limit_window_seconds": 30 * 86400, "reset_at": 1796000000}}}
+        for plan in ("pro", "prolite", "Personal Pro", " PRO ", "plus", "team"):
+            result = decode_codex(dict(data, plan_type=plan), "Test")
+            if plan in ("plus", "team"):
+                self.assertEqual([item["id"] for item in result["metrics"]], ["window-43200"])
+            else:
+                self.assertEqual(result["metrics"], [])
+                self.assertEqual(result["sourceSummary"], "No active Codex quota windows")
 
     def test_copilot_dynamic_unlimited_and_missing_remaining(self):
         data = fixture("copilot/premium.json")
@@ -680,8 +692,32 @@ class HistoryTests(unittest.TestCase):
         rows[500]["event"] = "reset"
         sampled = downsample(rows)
         self.assertLess(len(sampled), 400)
-        for index in (0, 111, 112, 500, 999):
+        for index in (0, 111, 112, 499, 500, 999):
             self.assertIn(rows[index], sampled)
+
+    def test_latest_successful_window_report_survives_restart_and_archives_keep_history(self):
+        five_hour = metric("window-300", "5 hour window", 30, 10000)
+        monthly = metric("window-43200", "30 day window", 30, 10000)
+        self.store.record(self.key, snapshot("codex", "Test", "plus", [five_hour, monthly], "Test", 1000))
+        self.assertEqual(len(self.store.query(self.key, configured=True, now=1100)["windows"]), 2)
+        self.store.record(self.key, snapshot("codex", "Test", "prolite", [], "Test", 1200))
+        restarted = HistoryStore(self.store.path)
+        self.assertEqual(restarted.query(self.key, configured=True, now=1300)["windows"], [])
+        archived = restarted.query(self.key, now=1300)["windows"]
+        self.assertEqual([row["metricKey"] for row in archived], ["window-300"])
+        self.assertFalse(archived[0]["isCurrent"])
+        self.assertEqual(archived[0]["samples"][-1]["sampled_at"], 1000)
+        self.assertEqual(restarted.stats()["sampleCount"], 2)
+
+    def test_history_smooths_real_gaps_and_excludes_carries_from_the_sample_count(self):
+        self.record(20, 1000, 20000)
+        self.record(30, 4600, 20000)
+        window = self.store.query(self.key, seconds=3800, now=5000, configured=True)["windows"][0]
+        self.assertEqual(window["sampleCount"], 1)
+        self.assertEqual([row["sampled_at"] for row in window["samples"]], [1200, 4300, 4600, 5000])
+        self.assertEqual([row["recorded_at"] for row in window["samples"] if row["event"] == "carry"], [1000, 1000, 4600])
+        self.assertTrue(window["samples"][1]["gap"])
+        self.assertTrue(window["samples"][-1]["tail"])
 
     def test_concurrent_writes_are_serialized_by_sqlite(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

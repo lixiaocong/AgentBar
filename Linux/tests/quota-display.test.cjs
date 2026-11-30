@@ -44,21 +44,25 @@ test('history days preserve 23-hour and 25-hour daylight-saving days', () => inZ
   }
 }));
 
-test('desktop RGB palette and fallback percentage boundaries', () => {
-  assert.deepEqual(Q.colors, {healthy: '#33c759', warning: '#e0a814', low: '#ff9400', empty: '#ff3b30'});
+test('desktop fallback percentage boundaries', () => {
   for (const [value, state] of [[100, 'healthy'], [75, 'healthy'], [74.99, 'warning'], [45, 'warning'], [44.99, 'low'], [20, 'low'], [19.99, 'empty'], [0, 'empty']]) {
     assert.equal(Q.stateFor(value), state);
   }
 });
 
-test('desktop seven-day and five-hour schedule states and exact boundaries', () => inZone('UTC', () => {
+test('five pacing states use fixed working-hour offsets with desktop boundary equality', () => inZone('UTC', () => {
   const now = at('2026-09-04T00:00:00Z'), reset = now + 3 * 86400;
   near(Q.baselineRemainingPercent(reset, 7 * 86400, now), 20);
-  for (const [remaining, state] of [[25, 'healthy'], [20, 'healthy'], [15, 'low'], [10, 'low'], [9, 'empty']]) assert.equal(Q.stateFor(remaining, reset, 7 * 86400, now), state);
+  for (const [remaining, state] of [[27.6, 'surplus'], [27.5, 'comfortable'], [22.6, 'comfortable'],
+    [22.5, 'healthy'], [17.5, 'healthy'], [17.4, 'warning'], [12.5, 'warning'], [12.4, 'empty']]) {
+    assert.equal(Q.stateFor(remaining, reset, 7 * 86400, now), state);
+  }
   const midday = at('2026-09-02T12:00:00Z');
-  near(Q.baselineRemainingPercent(midday + 2.5 * 3600, 5 * 3600, midday), 50);
-  assert.equal(Q.stateFor(49, midday + 2.5 * 3600, 5 * 3600, midday), 'low');
-  assert.equal(Q.stateFor(24, midday + 2.5 * 3600, 5 * 3600, midday), 'empty');
+  const shortReset = midday + 2.5 * 3600;
+  near(Q.baselineRemainingPercent(shortReset, 5 * 3600, midday), 50);
+  for (const [remaining, state] of [[70.1, 'comfortable'], [70, 'healthy'], [30, 'healthy'], [29, 'warning'], [0, 'empty']]) {
+    assert.equal(Q.stateFor(remaining, shortReset, 5 * 3600, midday), state);
+  }
 }));
 
 test('fresh windows, monthly normalization, weekends and partial weekdays match desktop', () => inZone('UTC', () => {
@@ -72,22 +76,102 @@ test('fresh windows, monthly normalization, weekends and partial weekdays match 
     ['2026-09-04T22:00:00Z', '2026-09-05T02:00:00Z', 2 / 3 * 100],
     ['2026-09-06T22:00:00Z', '2026-09-07T02:00:00Z', 100],
     ['2026-09-07T01:00:00Z', '2026-09-07T02:00:00Z', 50]
-  ]) near(Q.baselineRemainingPercent(at(reset), 5 * 3600, at(now)), expected);
+  ]) near(Q.baselineRemainingPercent(at(reset), 5 * 3600, at(now),
+    Q.normalizeWorkingHours(Array.from({length: 24}, (_, hour) => hour))), expected);
 }));
 
 test('browser local timezone and daylight-saving boundaries match native tests', () => {
   const now = at('2026-09-04T15:00:00Z'), reset = at('2026-09-04T20:00:00Z');
   inZone('Asia/Shanghai', () => {
-    near(Q.baselineRemainingPercent(reset, 10 * 3600, now), 100 / 6);
-    assert.equal(Q.stateFor(25, reset, 10 * 3600, now), 'healthy');
+    near(Q.baselineRemainingPercent(reset, 10 * 3600, now), 0);
+    assert.equal(Q.stateFor(10, reset, 10 * 3600, now), 'healthy');
   });
-  inZone('UTC', () => assert.equal(Q.stateFor(25, reset, 10 * 3600, now), 'low'));
+  inZone('UTC', () => assert.equal(Q.stateFor(10, reset, 10 * 3600, now), 'warning'));
   for (const [zone, current, end, expected] of [
     ['America/New_York', '2026-03-06T00:00:00-05:00', '2026-03-09T00:00:00-04:00', 20],
-    ['America/New_York', '2026-10-30T00:00:00-04:00', '2026-11-02T00:00:00-05:00', 24 / 119 * 100],
+    ['America/New_York', '2026-10-30T00:00:00-04:00', '2026-11-02T00:00:00-05:00', 20],
     ['America/Santiago', '2026-09-04T00:00:00-04:00', '2026-09-07T00:00:00-03:00', 20]
   ]) inZone(zone, () => near(Q.baselineRemainingPercent(at(end), 7 * 86400, at(current)), expected));
 });
+
+test('weekly schedule migrates old hours and evaluates each local day independently', () => inZone('UTC', () => {
+  const old = Q.normalizeWorkingHours([16, 9, 9, -1, 24]);
+  assert.deepEqual(old, [[9, 16], [9, 16], [9, 16], [9, 16], [9, 16], [], []]);
+  assert.deepEqual(Q.normalizeWorkingHours([]), [[], [], [], [], [], [], []]);
+  assert.equal(Q.normalizeWorkingHours(null), Q.defaultWorkingHours);
+  const weekly = Q.normalizeWorkingHours([[9, 10], [], [], [], [], [14, 15, 16, 17], []]);
+  const reset = at('2026-11-30T09:00:00Z');
+  for (const now of ['2026-11-24T12:00:00Z', '2026-11-28T14:00:00Z']) {
+    near(Q.baselineRemainingPercent(reset, 7 * 86400, at(now), weekly), 4 / 6 * 100);
+    assert.equal(Q.stateFor(16, reset, 7 * 86400, at(now), weekly), 'empty');
+  }
+  near(Q.baselineRemainingPercent(reset, 7 * 86400, at('2026-11-28T16:00:00Z'), weekly), 2 / 6 * 100);
+}));
+
+test('history budget uses the same working hours as the gauge and clips at pacing boundaries', () => inZone('UTC', () => {
+  const hour = value => at(`2026-09-02T${String(value).padStart(2, '0')}:00:00Z`);
+  const work = Q.normalizeWorkingHours([16, 9, 10, 11, 13, 14, 15, 16, -1, 24]);
+  const sample = {sampled_at: hour(10), resets_at: hour(15), used: 3000};
+  const current = Q.projectHistory([sample], 5 * 3600, true, hour(11), work);
+  const points = current.periods[0];
+  assert.deepEqual(points.map(point => point.time), [10, 11, 12, 13, 14, 15].map(hour));
+  assert.deepEqual(points.map(point => point.remaining), [100, 75, 50, 50, 25, 0]);
+  assert.deepEqual(points.map(point => point.critical), [25, 0, 0, 0, 0, 0]);
+  assert.deepEqual(points.map(point => point.surplus), [100, 100, 100, 100, 100, 75]);
+  assert.equal(Q.baselineRemainingPercent(hour(15), 5 * 3600, hour(12), work), 50);
+  const off = Q.normalizeWorkingHours([]);
+  assert.equal(Q.baselineRemainingPercent(hour(15), 5 * 3600, hour(12), off), 0);
+  assert.equal(Q.stateFor(0, hour(15), 5 * 3600, hour(12), off), 'empty');
+  assert.equal(Q.stateFor(1, hour(15), 5 * 3600, hour(12), off), 'healthy');
+  assert.deepEqual(Q.projectHistory([sample], 5 * 3600, true, hour(11), off).periods, []);
+  assert.deepEqual(current.segments, [[sample]]);
+  assert.equal(current.nextReset, hour(15));
+  assert.equal(current.observedEnd, hour(10));
+  for (const [isCurrent, now] of [[false, hour(11)], [true, hour(15)]]) {
+    assert.equal(Q.projectHistory([sample], 5 * 3600, isCurrent, now, work).nextReset, null);
+  }
+}));
+
+test('finite history uses one reference time and caps only the future at the reset', () => inZone('UTC', () => {
+  const now = at('2026-11-23T12:00:00Z');
+  const start = now - 3600;
+  const row = {sampled_at: now - 60, used: 3000};
+  for (const [reset, current, cap] of [[now + 1800, true, now + 1800], [now + 7200, true, now + 3600],
+    [now + 1800, false, now + 3600], [now - 10, true, now + 3600], [null, true, now + 3600]]) {
+    const result = Q.projectHistory([{...row, resets_at: reset}], 18000, current, now, Q.defaultWorkingHours, start);
+    assert.equal(result.start, start);
+    assert.equal(result.end, cap);
+    assert.equal(result.observedEnd, row.sampled_at);
+    assert.ok(result.periods.flat().every(point => point.time >= start && point.time <= cap));
+  }
+  const projected = Q.projectHistory([{...row, resets_at: now + 7200}], 18000, true, now);
+  assert.equal(projected.start, row.sampled_at);
+  assert.equal(projected.end, now + 7200);
+}));
+
+test('selected weekend offsets follow the repeated local hour during DST', () => inZone('America/New_York', () => {
+  const hours = Array.from({length: 7}, () => Array.from({length: 24}, (_, hour) => hour));
+  const now = at('2026-11-01T01:30:00-04:00');
+  const reset = at('2026-11-01T04:00:00-05:00');
+  const result = Q.projectHistory([{sampled_at: now, used: 3000, resets_at: reset}], 21600, true, now, hours);
+  near(result.periods[0][0].warning, Q.baselineRemainingPercent(reset, 21600, at('2026-11-01T01:30:00-05:00'), hours));
+  assert.equal(result.periods[0][0].surplus, 100);
+}));
+
+test('history budget and usage segments restart at resets and leave unlimited periods blank', () => inZone('UTC', () => {
+  const hour = value => at(`2026-09-02T${String(value).padStart(2, '0')}:00:00Z`);
+  const rows = [
+    {sampled_at: hour(9), resets_at: hour(12), used: 2000},
+    {sampled_at: hour(10), used: 0, unlimited: true},
+    {sampled_at: hour(11), resets_at: hour(12), used: 6000},
+    {sampled_at: hour(12), resets_at: hour(15), used: 0, event: 'reset'},
+  ];
+  const result = Q.projectHistory(rows, 3 * 3600, true, hour(13));
+  assert.deepEqual(result.segments, [[rows[0]], [rows[2]], [rows[3]]]);
+  assert.deepEqual(result.periods.map(period => [period[0].time, period.at(-1).time]), [
+    [hour(9), hour(10)], [hour(11), hour(12)], [hour(12), hour(15)],
+  ]);
+}));
 
 test('unknown or expired schedules fall back and unlimited remains healthy', () => {
   const now = 1700000000;

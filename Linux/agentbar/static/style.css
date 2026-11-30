@@ -6,7 +6,7 @@
   --surface:#fff;
   --bg:#f6f4f7;
   --danger:#ff3b30;
-  --quota-rgb:89,108,132;
+  --quota-rgb:118,122,138;
   font-family:ui-rounded,"SF Pro Rounded",-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif;
   color:var(--ink);
   background:var(--bg);
@@ -278,15 +278,14 @@ main {
   gap:clamp(12px,1.5vw,24px);
   align-items:stretch
 }
-/* 与桌面版相同的状态色与 Provider 默认色。 */
-:where([data-provider="codex"],[data-provider="junie"]) { --quota-rgb:226,159,0; }
-:where([data-provider="githubCopilot"],[data-provider="gemini"]) { --quota-rgb:41,148,89; }
-:where([data-provider="claude"]) { --quota-rgb:142,91,184; }
-:where([data-provider="zai"]) { --quota-rgb:58,113,238; }
-[data-state="healthy"] { --quota-rgb:51,199,89; }
-[data-state="warning"] { --quota-rgb:224,168,20; }
-[data-state="low"] { --quota-rgb:255,148,0; }
-[data-state="empty"] { --quota-rgb:255,59,48; }
+/* AgentQuotaDisplayColor 的 sRGB 数值同时用于用量条、数值、历史色带和图例。 */
+[data-state="neutral"] { --quota-rgb:118,122,138; }
+[data-state="surplus"] { --quota-rgb:25.5,122.4,63.75; }
+[data-state="comfortable"] { --quota-rgb:25.5,163.2,91.8; }
+[data-state="healthy"] { --quota-rgb:51,198.9,89.25; }
+[data-state="warning"] { --quota-rgb:224.4,168.3,20.4; }
+[data-state="low"] { --quota-rgb:255,147.9,0; }
+[data-state="empty"] { --quota-rgb:255,58.65,48.45; }
 .provider-column { min-width:0; }
 .provider-header {
   display:flex; align-items:center; gap:10px; padding:10px;
@@ -480,16 +479,14 @@ main {
 .chart-summary { display:flex; flex-direction:column; gap:4px; text-align:right; }
 .chart-summary strong { color:rgb(var(--quota-rgb)); font-size:16px; }
 .history-reset { display:block; margin-top:6px; color:var(--muted); font-size:11px; }
-[data-history-provider="codex"],[data-history-provider="claude"] { --history-color:#ff9500; }
-[data-history-provider="githubCopilot"],[data-history-provider="junie"] { --history-color:#33c759; }
-[data-history-provider="gemini"] { --history-color:#af52de; }
-[data-history-provider="zai"] { --history-color:#007aff; }
 .history-chart {
+  --history-color:var(--ink);
   width:100%;
   height:auto;
   display:block;
   overflow:visible
 }
+.history-chart.has-budget { --history-color:#000; }
 .chart-day { --day-band:#f9fafb; --day-header:#edf0f4; --day-ink:#596b7b; }
 .chart-day[data-day-type="weekend"] { --day-band:#edf3fb; --day-header:#dbe7f7; --day-ink:#375d87; }
 .chart-day-band { fill:var(--day-band); }
@@ -497,6 +494,32 @@ main {
 .chart-day-label { fill:var(--day-ink); font-size:10px; font-weight:600; }
 .chart-day-today .chart-day-label { font-weight:800; }
 .chart-day-boundary { stroke:#698095; stroke-opacity:.3; stroke-width:1; }
+.chart-budget-band { fill:rgb(var(--quota-rgb)); }
+.chart-budget-boundary { fill:none; stroke:rgb(var(--quota-rgb)); stroke-width:1; }
+.chart-legend {
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px 14px;
+  list-style:none;
+  font-size:11px;
+  margin:12px 0 0;
+  padding:0
+}
+.chart-legend li { display:flex; align-items:center; gap:5px; }
+.chart-legend li::before {
+  content:"";
+  width:10px;
+  height:10px;
+  border-radius:2px;
+  background:rgb(var(--quota-rgb))
+}
+.chart-budget-baseline,.chart-observed-line {
+  fill:none;
+  stroke:var(--muted);
+  stroke-opacity:.65;
+  stroke-width:1;
+  stroke-dasharray:4 3
+}
 .chart-grid {
   stroke:#698095;
   stroke-opacity:.14;
@@ -509,21 +532,20 @@ main {
   stroke-linecap:round;
   stroke-linejoin:round
 }
+.chart-carried-line { stroke-dasharray:4 4; }
 .chart-label {
   fill:#93a2aa;
   font-size:10px
 }
 .reset-line {
-  stroke:#33c759;
-  stroke-opacity:.6;
+  stroke:var(--history-color);
   stroke-width:1.5;
   stroke-dasharray:4 3
 }
 .chart-point {
   fill:var(--history-color)
 }
-.chart-hit-point { fill:transparent; }
-.chart-hit-point:hover { fill:var(--history-color); }
+.chart-observed-point { stroke:white; stroke-width:1; }
 .history-plot { position:relative; min-width:0; }
 .chart-hover-surface { fill:transparent; cursor:crosshair; touch-action:pan-y; }
 .chart-selection { pointer-events:none; }
@@ -677,6 +699,51 @@ dialog::backdrop {
   padding-top:20px;
   border-top:1px solid var(--line)
 }
+#working-hours-dialog { width:780px; }
+.working-hours-toolbar {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  margin:14px 0 8px;
+  font-size:12px
+}
+.working-hours-toolbar .muted { flex:1; }
+.working-hours-toolbar .secondary { padding:6px 10px; }
+.working-hours-scroll {
+  overflow-x:auto;
+  margin-bottom:16px
+}
+#working-hours-grid {
+  width:100%;
+  min-width:621px;
+  table-layout:fixed;
+  border-spacing:2px;
+  padding:4px;
+  font-size:12px;
+  font-variant-numeric:tabular-nums
+}
+#working-hours-grid td { padding:0; }
+#working-hours-grid th { color:var(--muted); font-size:10px; font-weight:600; }
+#working-hours-grid tr > :first-child {
+  position:sticky;
+  left:0;
+  width:36px;
+  background:var(--surface);
+  text-align:left
+}
+#working-hours-grid button {
+  display:block;
+  width:100%;
+  height:24px;
+  padding:0;
+  border-radius:2px;
+  outline-offset:1px;
+  color:white;
+  background:#edf0f4
+}
+#working-hours-grid button[aria-pressed="true"] { background:var(--teal); }
+#working-hours-grid button[aria-pressed="true"]::after { content:"✓"; }
 @media(max-width:1000px) {
   .app-shell {
     grid-template-columns:190px minmax(0,1fr)
