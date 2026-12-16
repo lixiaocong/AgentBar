@@ -10,6 +10,21 @@ public enum AgentProviderKind: String, CaseIterable, Identifiable, Codable, Send
 
     public var id: String { rawValue }
 
+    /// Keep the provider's raw plan type for quota rules and history storage.
+    public func displayPlanLabel(_ planType: String?, alongside spaceLabel: String? = nil) -> String? {
+        guard let plan = planType?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !plan.isEmpty else { return nil }
+        guard self == .codex else { return plan }
+
+        let label = CodexQuotaService.displaySpaceLabel(rawSpaceLabel: nil, planType: plan) ?? plan
+        let normalizedLabel = label.lowercased()
+        let space = spaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if space == normalizedLabel || space.hasSuffix(" · " + normalizedLabel) {
+            return nil
+        }
+        return label
+    }
+
     public static func fromStoredValue(_ rawValue: String?) -> Self {
         switch rawValue {
         case AgentProviderKind.githubCopilot.rawValue:
@@ -255,6 +270,10 @@ public struct AgentQuotaSnapshot: Codable, Sendable, Equatable {
             updatedAt: fields.decode(Date.self, forKey: .updatedAt),
             resetCredits: fields.decodeIfPresent(AgentQuotaResetCredits.self, forKey: .resetCredits)
         )
+    }
+
+    public var planBadge: String? {
+        provider.displayPlanLabel(planType, alongside: spaceLabel)
     }
 
     public var highlightMetric: AgentQuotaMetric? {

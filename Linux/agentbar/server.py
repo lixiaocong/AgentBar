@@ -1,4 +1,4 @@
-"""Small authenticated HTTP server; no credential or login-management endpoints."""
+"""Authenticated dashboard and session-bound provider sign-in endpoints."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,11 @@ from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from .credentials import LoginError
+from .models import PROVIDERS
+from .oauth import token_account
+from .providers import ProviderError
 
 
 RANGES = {"hour": 3600, "halfDay": 43200, "day": 86400, "week": 604800, "month": 2592000, "all": None}
@@ -134,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path.path == "/api/available-accounts":
                 self.respond(200, self.server.collector.available_accounts())
             elif path.path == "/api/history/accounts":
-                self.respond(200, self.server.collector.history.accounts())
+                self.respond(200, self.server.collector.history_accounts())
             elif path.path == "/api/history":
                 params = parse_qs(path.query)
                 key = params.get("account", [""])[0]
@@ -144,11 +149,39 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 collector = self.server.collector
                 self.respond(200, collector.history.query(key, RANGES[range_name],
-                                                         configured=key in collector.selection.accounts()))
+                                                         configured=collector.store.is_active(key)))
             else:
                 self.respond(404, {"error": "Not found"})
         except Exception:
             self.respond(500, {"error": "Could not read history; check server storage."})
+
+    def provider_login(self, path, body):
+        collector = self.server.collector
+        logins = collector.logins
+        owner = self._session or "bearer"
+        provider = body.get("provider")
+        expected_key = body.get("accountKey")
+        if path in ("/api/login/start", "/api/login/token"):
+            if not isinstance(provider, str) or provider not in PROVIDERS:
+                raise LoginError("请选择有效的服务。")
+            if expected_key is not None:
+                account = collector.store.accounts().get(expected_key) if isinstance(expected_key, str) else None
+                if not account or not account.enabled or account.provider != provider:
+                    raise LoginError("请重新选择需要授权的账户。")
+            if path == "/api/login/token":
+                credential = token_account(provider, body.get("token"))
+                return {"key": collector.sign_in(credential, expected_key)}
+            return logins.start(owner, provider, body.get("method"), expected_key)
+        login_id = body.get("loginId")
+        if not isinstance(login_id, str) or not login_id:
+            raise LoginError("请选择有效的登录请求。")
+        if path == "/api/login/cancel":
+            logins.cancel(owner, login_id)
+            return {"ok": True}
+        attempt, credential = logins.complete(owner, login_id, body.get("callback"))
+        if credential is None:
+            return {"pending": True, "interval": attempt.interval}
+        return {"key": collector.sign_in(credential, attempt.expected_key)}
 
     def do_POST(self):
         origin = self.headers.get("Origin")
@@ -157,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096 or self.headers.get_content_type() != "application/json":
+            if not 0 < length <= 16384 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
@@ -185,7 +218,22 @@ class Handler(BaseHTTPRequestHandler):
         elif not self.authorized():
             self.respond(401, {"error": "Enter the Web access key to continue."})
         elif path == "/api/logout":
+            self.server.collector.logins.cancel(self._session or "bearer")
             self.respond(200, {"ok": True}, cookie=self.cookie(""))
+        elif path in ("/api/login/start", "/api/login/complete", "/api/login/cancel", "/api/login/token"):
+            try:
+                result = self.provider_login(path, body)
+            except LoginError as error:
+                self.respond(400, {"error": str(error)})
+            except ProviderError as error:
+                reason = "HTTP %s" % error.status if error.status else "连接失败"
+                self.respond(502, {"error": "授权服务暂时不可用（%s），请重新登录。" % reason})
+            except OSError:
+                self.respond(500, {"error": "无法保存账户，请检查服务器存储权限。"})
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                self.respond(502, {"error": "授权响应无效，请重新登录。"})
+            else:
+                self.respond(200, result)
         elif path == "/api/refresh":
             self.server.collector.request_refresh()
             self.respond(202, {"ok": True})
@@ -197,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.server.collector.set_account(key, enabled)
                 self.respond(200, {"ok": True})
-            except ValueError as error:
+            except LoginError as error:
                 self.respond(400, {"error": str(error)})
             except OSError:
                 self.respond(500, {"error": "Could not save account selection"})

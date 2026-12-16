@@ -9,7 +9,6 @@ chmod 700 "$agentbar_data_dir"
 
 # systemd 路径含特殊字符时需要转义；同时传入当前 XDG 路径，避免服务环境差异。
 python3 - "$agentbar_linux_dir" "$agentbar_unit_dir/agentbar.service" "$agentbar_data_dir" <<'PY'
-import os
 import sys
 from pathlib import Path
 
@@ -22,11 +21,6 @@ if '\n' in root or '\r' in root:
 text = text.replace('@LINUX_DIR@', root.replace('%', '%%'))
 text = text.replace('--port 8765', '--port 8765 --data-dir ' + quote(data))
 text = text.replace('ReadWritePaths=%h/.local/share/agentbar', 'ReadWritePaths=' + quote(data))
-config = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'agentbar/config.json'
-text = text.replace('--data-dir ' + quote(data), '--data-dir ' + quote(data) + ' --config ' + quote(str(config)))
-for name in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'XDG_CONFIG_HOME'):
-    if name in os.environ:
-        text = text.replace('[Service]\n', '[Service]\nEnvironment=' + quote(name + '=' + os.environ[name]) + '\n')
 Path(destination).write_text(text)
 PY
 systemctl --user daemon-reload

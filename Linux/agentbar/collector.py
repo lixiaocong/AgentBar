@@ -2,30 +2,36 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from .credentials import LoginError
 from .models import PROVIDERS
-from .login_help import login_help
-from .providers import ProviderClient, ProviderError
+from .oauth import BrowserLogins, TOKEN_URLS
+from .providers import ProviderClient, ProviderError, codex_space_label
+
+
+def initial_status(account):
+    state = dict(account.public(), snapshot=None, error=None, needsLogin=not account.token)
+    if not account.token:
+        state["error"] = "请在 AgentBar 登录原账户，继续记录用量。"
+    return state
 
 
 class Collector:
-    def __init__(self, source, history, selection, interval=60, client=None):
-        self.source, self.history, self.interval = source, history, interval
-        self.selection = selection
+    def __init__(self, store, history, interval=60, client=None, logins=None):
+        self.store, self.history, self.interval = store, history, interval
         self.client = client or ProviderClient()
+        self.logins = logins or BrowserLogins()
         self.lock = threading.Lock()
         self.refresh_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.wake = threading.Event()
-        self.statuses = {}
+        self.statuses = {key: initial_status(account) for key, account in store.accounts().items() if account.enabled}
         self.errors = []
         self.next_due = {}
         self.failures = {}
-        self.credential_versions = {}
         self.started_at = time.time()
         self.thread = None
 
@@ -44,29 +50,40 @@ class Collector:
         self.wake.set()
 
     def available_accounts(self):
-        accounts, errors = self.source.discover()
-        selected = self.selection.accounts()
-        return dict(accounts=[dict(key=a.key, provider=a.provider, label=a.label,
-                                   source=str(a.path), selected=a.key in selected) for a in accounts], errors=errors)
+        return dict(accounts=[dict(account.public(), selected=account.enabled)
+                              for account in self.store.accounts().values() if account.token])
+
+    def history_accounts(self):
+        saved = self.store.accounts()
+        rows = self.history.accounts()
+        for row in rows:
+            account = saved.get(row["key"])
+            if account:
+                row["space"] = account.space_name
+            if row["provider"] == "codex":
+                row["spaceLabel"] = codex_space_label(row["plan"], row.get("space"))
+        return rows
+
+    def sign_in(self, account, expected_key=None):
+        # 登录、移除和采样串行，避免旧请求覆盖新凭据或在移除后写入历史。
+        with self.refresh_lock:
+            account = self.store.sign_in(account, expected_key)
+            self._account_changed(account)
+            return account.key
 
     def set_account(self, key, enabled):
-        # 与正在执行的采样串行：移除操作返回后不会再落库该账户的新样本。
         with self.refresh_lock:
-            if enabled:
-                accounts, errors = self.source.discover()
-                account = next((account for account in accounts if account.key == key), None)
-                if account is None:
-                    raise ValueError("Local credentials are no longer available. Refresh the list.")
-                self.selection.set(key, account)
-                self.next_due.pop(key, None)
-                with self.lock:
-                    self.statuses.setdefault(key, dict(key=key, provider=account.provider,
-                        label=account.label, snapshot=None, error=None))
+            account = self.store.set_enabled(key, enabled)
+            self._account_changed(account)
+
+    def _account_changed(self, account):
+        self.next_due.pop(account.key, None)
+        self.failures.pop(account.key, None)
+        with self.lock:
+            if account.enabled:
+                self.statuses[account.key] = initial_status(account)
             else:
-                self.selection.set(key)
-                self.next_due.pop(key, None)
-                with self.lock:
-                    self.statuses.pop(key, None)
+                self.statuses.pop(account.key, None)
         self.wake.set()
 
     def run(self):
@@ -75,46 +92,45 @@ class Collector:
                 self.collect_once()
             except Exception:
                 with self.lock:
-                    self.errors = ["Collection failed; the next scheduled poll will retry."]
+                    self.errors = ["采样失败，服务器将在下一轮重试。"]
             self.wake.wait(1)
             self.wake.clear()
 
     def collect_once(self):
         with self.refresh_lock:
-            selected = self.selection.accounts()
-            providers = {metadata["provider"] for metadata in selected.values()}
-            accounts, _ = self.source.discover(providers=providers)
-            accounts = [account for account in accounts if account.key in selected]
-            keys = {account.key for account in accounts}
-            for account in accounts:
-                version = hashlib.sha256(account.token.encode()).digest()
-                if self.credential_versions.get(account.key) != version:
-                    self.credential_versions[account.key] = version
-                    self.next_due.pop(account.key, None)
-                    self.failures[account.key] = 0
+            now = time.time()
+            due = [account for account in self.store.accounts().values()
+                   if account.enabled and account.token and self.next_due.get(account.key, 0) <= now]
+            if due:
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(self.collect_account, due))
             with self.lock:
-                # 完整扫描的诊断属于“添加账户”；后台仅为无法解析的启用账户显示卡片错误。
                 self.errors = []
-                self.statuses = {key: value for key, value in self.statuses.items() if key in selected}
-                for key, metadata in selected.items():
-                    if key not in keys:
-                        self.statuses[key] = dict(key=key, **metadata, snapshot=None,
-                            error="未找到或无法读取此账户的本地凭据。请检查 CLI 登录和文件权限，或移除这个账户。",
-                            authHelp=login_help(metadata["provider"]))
-                    else:
-                        self.statuses.setdefault(key, dict(key=key, **metadata, snapshot=None, error=None))
-            due = [account for account in accounts if self.next_due.get(account.key, 0) <= time.time()]
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(self.collect_account, due))
+
+    def _renew(self, account):
+        updated = self.logins.refresh(account)
+        self.store.refresh(account, updated)
+        return updated
+
+    def _load(self, account):
+        renewable = account.refresh_token and account.provider in TOKEN_URLS
+        margin = 300 if account.provider == "claude" else 60
+        if renewable and account.expires_at is not None and account.expires_at <= time.time() + margin:
+            return self.client.load(self._renew(account))
+        try:
+            return self.client.load(account)
+        except ProviderError as error:
+            if error.status != 401 or not renewable:
+                raise
+        return self.client.load(self._renew(account))
 
     def collect_account(self, account):
         with self.lock:
-            state = dict(self.statuses.get(account.key) or dict(
-                key=account.key, provider=account.provider, label=account.label, snapshot=None))
+            state = dict(self.statuses[account.key])
         try:
-            state["snapshot"] = self.client.load(account)
+            state["snapshot"] = self._load(account)
             state["error"] = None
-            state["authHelp"] = None
+            state["needsLogin"] = False
             self.failures[account.key] = 0
             try:
                 self.history.record(account.key, state["snapshot"])
@@ -122,20 +138,23 @@ class Collector:
             except Exception:
                 state["historyError"] = "Could not write quota history; live usage is still available."
         except Exception as error:
-            # 不把异常 repr 或上游响应写到日志/API，避免包含 token 或凭据内容。
-            if isinstance(error, ProviderError) and error.status == 401:
-                state["error"] = "%s 凭据未通过验证（HTTP 401）。请在服务器更新登录。" % PROVIDERS[account.provider]
-                state["authHelp"] = login_help(account.provider)
+            # 只展示经过筛选的错误，避免将凭据或上游响应写到日志和 API。
+            state["needsLogin"] = isinstance(error, LoginError) or (
+                isinstance(error, ProviderError) and error.status == 401)
+            if isinstance(error, LoginError):
+                state["error"] = str(error)
+            elif state["needsLogin"]:
+                state["error"] = "%s 登录已失效（HTTP 401），请重新授权。" % PROVIDERS[account.provider]
+            elif isinstance(error, ProviderError):
+                state["error"] = str(error)
             else:
-                state["error"] = str(error) if isinstance(error, ProviderError) else "Could not load usage; check the CLI login and file permissions."
-                state["authHelp"] = None
+                state["error"] = "无法更新用量，请检查网络和服务器存储。"
             self.failures[account.key] = min(self.failures.get(account.key, 0) + 1, 6)
         state["lastAttemptAt"] = time.time()
         state["nextPollAt"] = time.time() + min(3600, self.interval * 2 ** self.failures.get(account.key, 0))
         self.next_due[account.key] = state["nextPollAt"]
         with self.lock:
-            if account.key in self.selection.accounts():
-                self.statuses[account.key] = state
+            self.statuses[account.key] = state
 
     def state(self):
         with self.lock:

@@ -19,6 +19,28 @@ public sealed class ProviderDecodeTests
             DateTimeOffset.FromUnixTimeSeconds(1_775_600_000));
 
         Fixture.AssertSnapshotMatches(snapshot, "expected", "codex-team.json");
+        Assert.Null(snapshot.PlanBadge());
+    }
+
+    [Fact]
+    public void CodexBusinessPlanShowsOnceWithoutExposingInternalPlanType()
+    {
+        var service = new CodexQuotaService(Account, new InMemoryAuthSessionStore(), new HttpClient());
+        var snapshot = service.DecodeSnapshot(
+            """
+            {"plan_type":"self_serve_business_prolite","rate_limit":{
+              "primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":1775658567}
+            }}
+            """u8.ToArray(),
+            "Account test",
+            "Acme Workspace #123",
+            DateTimeOffset.FromUnixTimeSeconds(1_775_600_000));
+
+        Assert.Equal("self_serve_business_prolite", snapshot.PlanType);
+        Assert.Equal("Acme - Business", snapshot.SpaceLabel);
+        Assert.Null(snapshot.PlanBadge());
+        Assert.Null((snapshot with { SpaceLabel = "Business" }).PlanBadge());
+        Assert.Equal("Business", (snapshot with { SpaceLabel = null }).PlanBadge());
     }
 
     [Fact]
@@ -70,6 +92,7 @@ public sealed class ProviderDecodeTests
 
         Assert.Equal("prolite", snapshot.PlanType);
         Assert.Equal("Personal Pro", snapshot.SpaceLabel);
+        Assert.Null(snapshot.PlanBadge());
         Assert.Equal("No active Codex quota windows", snapshot.SourceSummary);
         Assert.Empty(snapshot.Metrics);
     }

@@ -180,6 +180,13 @@
     return {start, end, observedEnd, nextReset, periods, segments};
   }
 
+  function accountBadges(provider, planType, spaceLabel) {
+    // Codex 的工作区标签已包含套餐名，planType 保留给用量窗口规则。
+    const plan = planType?.trim(), space = spaceLabel?.trim();
+    const labels = provider === 'codex' ? [space || plan] : [plan, space];
+    return [...new Set(labels.filter(Boolean))];
+  }
+
   function compactRemainingLabel(value) {
     return value.trim().replace(/ \/ /g, '/').replace(/ monthly credits left$/i, ' left');
   }
@@ -222,7 +229,7 @@
 
   const api = {ranks, calendarDays, windowDuration, weekdays, defaultWorkingHours, normalizeWorkingHours,
     baselineRemainingPercent, stateFor, metricState, projectHistory,
-    compactRemainingLabel, resetLabel, availableCredits, completeAggregates};
+    accountBadges, compactRemainingLabel, resetLabel, availableCredits, completeAggregates};
   globalThis.AgentBarQuotaDisplay = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

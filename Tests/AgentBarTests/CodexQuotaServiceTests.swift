@@ -18,6 +18,7 @@ func decodesCodexCloudUsagePayload() throws {
     #expect(snapshot.accountLabel == "Account test")
     #expect(snapshot.spaceLabel == "Newsbreak-BJ · Team")
     #expect(snapshot.planType == "team")
+    #expect(snapshot.planBadge == nil)
     #expect(snapshot.sourceSummary == "ChatGPT Codex API")
     #expect(snapshot.updatedAt == updatedAt)
     #expect(snapshot.metrics.count == 2)
@@ -25,6 +26,30 @@ func decodesCodexCloudUsagePayload() throws {
     #expect(snapshot.metrics.first?.usedPercent == 40)
     #expect(snapshot.metrics.last?.title == "7 day window")
     #expect(snapshot.metrics.last?.usedPercent == 34)
+}
+
+@Test
+func codexBusinessPlanShowsOnceWithoutExposingInternalPlanType() throws {
+    let payload = Data("""
+    {"plan_type":"self_serve_business_prolite","rate_limit":{
+      "primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":1775658567}
+    }}
+    """.utf8)
+    let snapshot = try CodexQuotaService().decodeSnapshot(
+        from: payload,
+        accountLabel: "Account test",
+        spaceLabel: "Acme Workspace #123",
+        updatedAt: Date(timeIntervalSince1970: 1775600000)
+    )
+    #expect(snapshot.planType == "self_serve_business_prolite")
+    #expect(snapshot.spaceLabel == "Acme · Business")
+    #expect(snapshot.planBadge == nil)
+    #expect(snapshot.provider.displayPlanLabel(snapshot.planType) == "Business")
+    #expect(snapshot.provider.displayPlanLabel(snapshot.planType, alongside: "Business") == nil)
+
+    let cached = try JSONDecoder().decode(AgentQuotaSnapshot.self, from: JSONEncoder().encode(snapshot))
+    #expect(cached.spaceLabel == "Acme · Business")
+    #expect(cached.planBadge == nil)
 }
 
 @Test
@@ -130,6 +155,8 @@ func codexDisplaysPersonalProPlanLabel() throws {
 
     #expect(snapshot.spaceLabel == "Personal Pro")
     #expect(snapshot.planType == "prolite")
+    #expect(snapshot.planBadge == nil)
+    #expect(snapshot.provider.displayPlanLabel(snapshot.planType) == "Personal Pro")
 }
 
 @Test

@@ -25,7 +25,7 @@ Settings lets you add or remove accounts, choose what appears in the menu bar, c
 - Displays dynamically returned model and plan quotas instead of a fixed list.
 - Keeps up to three selected accounts visible in the macOS menu bar.
 - Records local quota history on macOS and Linux so usage and resets are easy to review.
-- Runs a Linux Web dashboard with continuous background collection using selected local CLI credentials.
+- Runs a Linux Web dashboard with browser sign-in and continuous background collection for multiple accounts.
 - Includes a configurable medium-sized macOS desktop widget for one account.
 
 ## Supported Services
@@ -60,7 +60,7 @@ AgentBar is a menu bar app, so it does not open a normal Dock window. If macOS a
 
 ## Add Accounts
 
-For Linux, see the [Linux Web guide](Linux/README.md). Run `python3 -m agentbar` from `Linux/`, or install its systemd user service with `bash Linux/install-service.sh`. The Web interface lets you select existing local CLI accounts; removing an account stops collection while preserving its credentials and history.
+For Linux, see the [Linux Web guide](Linux/README.md). Run `python3 -m agentbar` from `Linux/`, or install its systemd user service with `bash Linux/install-service.sh`. Use **Add Account** in the Web dashboard to sign in to each account. Removing an account stops collection and preserves its saved login and history.
 
 Open **Settings...** from AgentBar:
 

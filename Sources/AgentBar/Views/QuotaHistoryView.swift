@@ -202,8 +202,8 @@ struct QuotaHistoryDetailView: View {
                             .truncationMode(.middle)
                             .layoutPriority(1)
 
-                        if let planType = account.planType, !planType.isEmpty {
-                            Text(planType)
+                        if let plan = account.provider.displayPlanLabel(account.planType) {
+                            Text(plan)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)

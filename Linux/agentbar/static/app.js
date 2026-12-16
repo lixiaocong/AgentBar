@@ -88,13 +88,13 @@ function renderAccount(account, now) {
   const snap = account.snapshot;
   const highlight = highlightMetric(snap);
   const state = account.error ? 'empty' : highlight ? metricState(highlight, now) : 'neutral';
-  const badges = [...new Set((account.provider === 'codex' ? [snap?.spaceLabel, snap?.planType] : [snap?.planType, snap?.spaceLabel])
-    .filter(label => label && label.trim() && label.trim().toLowerCase() !== 'prolite'))];
-  if (!badges.length && !snap?.metrics.length) badges.push(snap ? 'Ready' : account.error ? 'Error' : 'Loading');
+  const badges = Q.accountBadges(account.provider, snap?.planType, snap?.spaceLabel || account.space);
+  if (!badges.length && !snap?.metrics.length) badges.push(snap ? 'Ready' : account.needsLogin ? '待登录' : account.error ? 'Error' : 'Loading');
   return `<article class="account-card quota-scope" data-provider="${account.provider}" data-state="${state}"><div class="card-header" title="${snap ? `更新于 ${escapeHTML(date(snap.updatedAt))}` : '尚无成功采样'}"><div class="card-identity"><div class="account-badges">${badges.map(badge => `<span class="plan-pill">${escapeHTML(badge)}</span>`).join('')}</div><h3 class="account-label" title="${escapeHTML(snap?.accountLabel || account.label)}">${escapeHTML(snap?.accountLabel || account.label)}</h3></div><button class="remove-account" data-key="${account.key}" aria-label="移除 ${escapeHTML(account.label)}">移除</button></div>
-    ${account.error ? `<p class="card-error error">${escapeHTML(account.error)}${snap ? ' 当前展示上次成功的结果。' : ''}</p>${renderAuthHelp(account.authHelp)}` : ''}
+    ${account.error ? `<p class="card-error error">${escapeHTML(account.error)}${snap ? ' 当前展示上次成功的结果。' : ''}</p>` : ''}
+    ${account.needsLogin ? `<button class="secondary reauthorize" data-key="${account.key}">${usesToken(account.provider) ? '更新令牌' : '浏览器登录'}</button>` : ''}
     ${account.historyError ? `<p class="card-error error">${escapeHTML(account.historyError)}</p>` : ''}
-    <div class="metrics">${snap ? (snap.metrics.length ? snap.metrics.map(metric => renderMetric(metric, now)).join('') : `<p class="hint">${escapeHTML(snap.sourceSummary)}</p>`) : '<p class="hint">等待服务器采样…</p>'}</div>
+    <div class="metrics">${snap ? (snap.metrics.length ? snap.metrics.map(metric => renderMetric(metric, now)).join('') : `<p class="hint">${escapeHTML(snap.sourceSummary)}</p>`) : account.error ? '' : '<p class="hint">等待服务器采样…</p>'}</div>
     ${renderResetCredits(snap?.resetCredits)}</article>`;
 }
 
@@ -116,23 +116,17 @@ function applyQuotaBars() {
   document.querySelectorAll('[data-baseline]').forEach(element => { element.style.left = `${Math.min(99.7, Math.max(.3, Number(element.dataset.baseline)))}%`; });
 }
 
-function renderAuthHelp(help) {
-  if (!help) return '';
-  return `<div class="auth-help">${help.command ? `<span>在服务器终端执行</span><pre><code>${escapeHTML(help.command)}</code></pre>` : ''}
-    ${help.interactiveCommand ? `<span>进入 CLI 后输入</span><pre><code>${escapeHTML(help.interactiveCommand)}</code></pre>` : ''}
-    <p>${escapeHTML(help.instructions)}</p></div>`;
-}
-
 function renderState(state) {
   currentState = state;
   clockOffset = state.serverTime * 1000 - Date.now();
   const accounts = state.accounts;
   const errors = accounts.filter(account => account.error).length;
+  const waitingForLogin = accounts.length && accounts.every(account => account.needsLogin);
   $('account-count').textContent = accounts.length;
   $('account-badge').textContent = accounts.length;
   $('sample-count').textContent = state.history ? fmt.format(state.history.sampleCount) : '—';
   $('sample-count').title = state.history?.oldestSampleAt ? `开始于 ${date(state.history.oldestSampleAt)}` : '等待首次采样';
-  $('sampling-state').textContent = accounts.length ? (errors === accounts.length ? '采样异常' : errors ? '部分异常' : '持续记录中') : '等待添加';
+  $('sampling-state').textContent = waitingForLogin ? '等待登录' : accounts.length ? (errors === accounts.length ? '采样异常' : errors ? '部分异常' : '持续记录中') : '等待添加';
   $('sampling-state').title = `每 ${state.interval} 秒查询 · ${errors ? `${errors} 个账户异常` : '服务端独立采样'}`;
   notice(state.errors.join(' '));
   renderAccounts(accounts);
@@ -142,7 +136,7 @@ function renderAccounts(accounts) {
   const now = nowSeconds();
   const providers = [...new Set(accounts.map(account => account.provider))];
   $('account-grid').innerHTML = accounts.length ? providers.map(provider => renderProvider(provider, accounts.filter(account => account.provider === provider), now)).join('') :
-    `<div class="empty-state"><div class="empty-icon" aria-hidden="true">▥</div><h2>把你的 Agent 加进来</h2><p>从服务器已有的 CLI 凭据中选择账户，开始持续记录用量。</p><button id="empty-add" class="primary">＋ 添加第一个账户</button></div>`;
+    `<div class="empty-state"><div class="empty-icon" aria-hidden="true">▥</div><h2>把你的 Agent 加进来</h2><p>登录账户后，服务器会持续记录用量。</p><button id="empty-add" class="primary">＋ 添加第一个账户</button></div>`;
   applyQuotaBars();
 }
 
@@ -162,22 +156,183 @@ async function update() {
   } finally { updating = false; }
 }
 
-async function scanAccounts() {
-  $('account-error').textContent = '';
-  $('available-accounts').textContent = '正在读取本地凭据…';
-  try {
-    const result = await api('/api/available-accounts');
-    $('available-accounts').innerHTML = result.accounts.length ? result.accounts.map(account => `
-      <label class="credential-row"><input type="checkbox" value="${account.key}" ${account.selected ? 'checked disabled' : ''}><div class="provider-icon">${providerIcon(account.provider)}</div><div class="credential-details"><strong>${escapeHTML(names[account.provider])} · ${escapeHTML(account.label)}</strong><small>${escapeHTML(account.source)}</small></div>${account.selected ? '<span>已添加</span>' : ''}</label>`).join('') :
-      '<div class="empty-state"><h2>尚未发现可用凭据</h2><p>在服务器上完成 codex login、gemini 或其他 CLI 登录后，点击“重新扫描”。</p></div>';
-    $('account-error').textContent = result.errors.join(' ');
-  } catch (error) { $('account-error').textContent = error.message; }
+const accountDialog = $('account-dialog');
+const usesToken = provider => provider === 'zai' || provider === 'junie';
+let activeLogin = null;
+let pollTimer;
+
+function cancelLogin() {
+  clearTimeout(pollTimer);
+  const loginId = activeLogin?.loginId;
+  activeLogin = null;
+  $('provider-value').value = '';
+  $('device-code').textContent = '';
+  $('authorize').removeAttribute('href');
+  if (loginId && authenticated) api('/api/login/cancel', {loginId}).catch(() => {});
 }
 
 async function openAccounts() {
-  $('account-dialog').showModal();
-  await scanAccounts();
+  cancelLogin();
+  $('dialog-title').textContent = '添加账户';
+  $('account-error').textContent = '';
+  $('provider-login').hidden = true;
+  $('account-picker').hidden = false;
+  $('saved-accounts').hidden = true;
+  if (!accountDialog.open) accountDialog.showModal();
+  try {
+    const result = await api('/api/available-accounts');
+    const saved = result.accounts.filter(account => !account.selected);
+    $('available-accounts').innerHTML = saved.map(account =>
+      `<button class="provider-choice" data-restore="${account.key}">${providerIcon(account.provider)}
+        <strong>${escapeHTML(account.label)}${account.space ? ` · ${escapeHTML(account.space)}` : ''}</strong><span>恢复采样</span></button>`
+    ).join('');
+    $('saved-accounts').hidden = !saved.length;
+  } catch (error) {
+    if (!activeLogin) $('account-error').textContent = error.message;
+  }
 }
+
+function loginFailed(flow, error) {
+  if (flow !== activeLogin) return;
+  $('account-error').textContent = error.message;
+  $('retry-login').hidden = false;
+  $('provider-status').textContent = '';
+  $('device-code-row').hidden = true;
+  $('authorize').hidden = true;
+  $('provider-form').hidden = true;
+}
+
+async function startLogin(provider, account, method) {
+  cancelLogin();
+  const flow = {provider, account, method};
+  activeLogin = flow;
+  const token = usesToken(provider);
+  const name = names[provider];
+  $('account-picker').hidden = true;
+  $('provider-login').hidden = false;
+  $('dialog-title').textContent = (token ? '添加 ' : '登录 ') + name;
+  $('login-target').hidden = !account;
+  $('login-target').textContent = [account?.label, account?.space].filter(Boolean).join(' · ');
+  $('account-error').textContent = '';
+  $('provider-status').textContent = token ? '' : '正在准备登录…';
+  $('authorize').hidden = true;
+  $('device-code-row').hidden = true;
+  $('provider-form').hidden = !token;
+  $('finish-login').disabled = false;
+  $('finish-login').textContent = token ? '保存账户' : '完成登录';
+  $('switch-login').hidden = provider !== 'codex';
+  $('switch-login').textContent = method === 'browser' ? '改用设备码' : '改用登录链接';
+  $('retry-login').hidden = true;
+  if (!accountDialog.open) accountDialog.showModal();
+  if (token) {
+    $('provider-label').textContent = provider === 'zai' ? 'Z.ai Coding Plan 令牌' : 'Junie API 令牌';
+    $('provider-value').placeholder = '粘贴令牌';
+    $('provider-value').focus();
+    return;
+  }
+  try {
+    const result = await api('/api/login/start', {provider, method, accountKey: account?.key});
+    if (flow !== activeLogin) {
+      await api('/api/login/cancel', {loginId: result.loginId});
+      return;
+    }
+    flow.loginId = result.loginId;
+    $('authorize').href = result.authorizationUrl;
+    $('authorize').textContent = `前往 ${provider === 'githubCopilot' ? 'GitHub' : name} 登录 ↗`;
+    $('authorize').hidden = false;
+    if (result.userCode) {
+      $('provider-status').textContent = '在新标签页登录并输入设备码。授权完成后自动开始采样。';
+      $('device-code').textContent = result.userCode;
+      $('copy-code').textContent = '复制';
+      $('device-code-row').hidden = false;
+      pollTimer = setTimeout(() => finishLogin(flow), result.interval * 1000);
+    } else {
+      $('provider-status').textContent = `登录授权后，复制地址栏中以 ${result.callbackUrl} 开头的完整网址。即使回调页面无法打开，也可以复制。`;
+      $('provider-label').textContent = '回调网址';
+      $('provider-value').placeholder = `${result.callbackUrl}?…`;
+      $('provider-form').hidden = false;
+    }
+    $('authorize').focus();
+  } catch (error) { loginFailed(flow, error); }
+}
+
+async function finishLogin(flow) {
+  if (!flow || flow !== activeLogin) return;
+  const value = $('provider-value').value.trim();
+  $('provider-value').value = '';
+  $('finish-login').disabled = true;
+  $('account-error').textContent = '';
+  try {
+    const result = usesToken(flow.provider)
+      ? await api('/api/login/token', {provider: flow.provider, token: value, accountKey: flow.account?.key})
+      : await api('/api/login/complete', {loginId: flow.loginId, callback: value});
+    if (flow !== activeLogin) return;
+    if (result.pending) {
+      pollTimer = setTimeout(() => finishLogin(flow), result.interval * 1000);
+      return;
+    }
+    flow.loginId = null;
+    accountDialog.close();
+    await update();
+  } catch (error) {
+    if (flow !== activeLogin) return;
+    if ($('provider-form').hidden) loginFailed(flow, error);
+    else {
+      $('account-error').textContent = error.message;
+      $('retry-login').hidden = usesToken(flow.provider);
+      $('finish-login').disabled = false;
+      $('provider-value').focus();
+    }
+  }
+}
+
+$('login-providers').innerHTML = Object.entries(names).map(([provider, name]) =>
+  `<button class="provider-choice" data-login="${provider}">${providerIcon(provider)}<strong>${escapeHTML(name)}</strong>
+    <span>${usesToken(provider) ? '添加令牌' : '浏览器登录'} ›</span></button>`
+).join('');
+$('login-providers').addEventListener('click', event => {
+  const button = event.target.closest('[data-login]');
+  if (button) startLogin(button.dataset.login);
+});
+$('available-accounts').addEventListener('click', async event => {
+  const button = event.target.closest('[data-restore]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await api('/api/accounts', {key: button.dataset.restore, enabled: true});
+    accountDialog.close();
+    await update();
+  } catch (error) {
+    $('account-error').textContent = error.message;
+    button.disabled = false;
+  }
+});
+$('copy-code').addEventListener('click', async () => {
+  const code = $('device-code');
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    $('copy-code').textContent = '已复制';
+  } catch (_) {
+    // 通过内网 HTTP 访问时，浏览器可能只允许用户手动复制选中文字。
+    window.getSelection().selectAllChildren(code);
+    $('copy-code').textContent = document.execCommand('copy') ? '已复制' : '已选中';
+  }
+});
+$('provider-form').addEventListener('submit', event => {
+  event.preventDefault();
+  finishLogin(activeLogin);
+});
+$('switch-login').addEventListener('click', () => {
+  const {provider, account, method} = activeLogin;
+  startLogin(provider, account, method === 'browser' ? 'device' : 'browser');
+});
+$('retry-login').addEventListener('click', () => {
+  const {provider, account, method} = activeLogin;
+  startLogin(provider, account, method);
+});
+$('back-to-providers').addEventListener('click', openAccounts);
+$('close-dialog').addEventListener('click', () => accountDialog.close());
+accountDialog.addEventListener('close', cancelLogin);
 
 function setView(next) {
   view = next;
@@ -194,12 +349,20 @@ function setView(next) {
 async function loadHistoryAccounts() {
   const accounts = await api('/api/history/accounts');
   const selected = $('history-account').value;
-  const active = new Set(currentState?.accounts.map(account => account.key) || []);
-  $('history-account').innerHTML = accounts.map(account => `<option value="${account.key}" data-provider="${account.provider}">${escapeHTML(names[account.provider])} · ${escapeHTML(account.label)}${active.has(account.key) ? '' : '（已停止采样）'}</option>`).join('');
+  const active = new Map(currentState?.accounts.map(account => [account.key, account]) || []);
+  const labels = accounts.map(account =>
+    [names[account.provider], account.label, account.spaceLabel || account.space || account.plan].filter(Boolean).join(' · '));
+  $('history-account').innerHTML = accounts.map((account, index) => {
+    const current = active.get(account.key);
+    const status = !current ? '（已停止采样）' : current.needsLogin ? '（待登录）' : '';
+    const label = labels[index];
+    const suffix = labels.indexOf(label) === labels.lastIndexOf(label) ? '' : ` · ${account.key.slice(0, 6)}`;
+    return `<option value="${account.key}" data-provider="${account.provider}">${escapeHTML(label)}${suffix}${status}</option>`;
+  }).join('');
   if (accounts.some(account => account.key === selected)) $('history-account').value = selected;
   if (!accounts.length) {
     historyData = null;
-    $('history-charts').innerHTML = '<div class="empty-state"><h2>历史记录从首次成功采样开始</h2><p>添加本地账户后，服务器会持续记录用量变化。关闭浏览器不会中断采样。</p></div>';
+    $('history-charts').innerHTML = '<div class="empty-state"><h2>历史记录从首次成功采样开始</h2><p>添加账户后，服务器会持续记录用量变化。关闭浏览器不会中断采样。</p></div>';
     return;
   }
   await loadHistory();
@@ -557,20 +720,12 @@ function bindWorkingHours() {
   buttonAt(0, 9).tabIndex = 0;
 }
 bindWorkingHours();
-$('close-dialog').addEventListener('click', () => $('account-dialog').close());
-$('reload-credentials').addEventListener('click', scanAccounts);
-$('save-accounts').addEventListener('click', async () => {
-  $('save-accounts').disabled = true;
-  try {
-    for (const input of $('available-accounts').querySelectorAll('input:checked:not(:disabled)')) {
-      await api('/api/accounts', {key: input.value, enabled: true});
-    }
-    $('account-dialog').close();
-    await update();
-  } catch (error) { $('account-error').textContent = error.message; }
-  finally { $('save-accounts').disabled = false; }
-});
 $('account-grid').addEventListener('click', async event => {
+  const login = event.target.closest('.reauthorize');
+  if (login) {
+    const account = currentState.accounts.find(row => row.key === login.dataset.key);
+    return startLogin(account.provider, account);
+  }
   const remove = event.target.closest('.remove-account');
   if (event.target.closest('#empty-add')) return openAccounts();
   if (!remove) return;

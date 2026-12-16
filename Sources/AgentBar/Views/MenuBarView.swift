@@ -409,11 +409,11 @@ struct MenuBarView: View {
         if provider == .codex {
             values = [
                 trimmedSpaceLabel(snapshot?.spaceLabel),
-                userFacingPlanLabel(snapshot?.planType)
+                snapshot?.planBadge
             ]
         } else {
             values = [
-                userFacingPlanLabel(snapshot?.planType),
+                snapshot?.planBadge,
                 trimmedSpaceLabel(snapshot?.spaceLabel)
             ]
         }
@@ -424,19 +424,6 @@ struct MenuBarView: View {
             if !result.contains(badge) {
                 result.append(badge)
             }
-        }
-    }
-
-    private func userFacingPlanLabel(_ value: String?) -> String? {
-        guard let trimmed = trimmedSpaceLabel(value) else {
-            return nil
-        }
-
-        switch trimmed.lowercased() {
-        case "prolite":
-            return nil
-        default:
-            return trimmed
         }
     }
 

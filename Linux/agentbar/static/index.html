@@ -54,11 +54,33 @@
     </main>
   </div>
   <dialog id="account-dialog" aria-labelledby="dialog-title">
-    <div class="dialog-header"><div><p class="eyebrow">LOCAL CREDENTIALS</p><h2 id="dialog-title">添加本地账户</h2></div><button id="close-dialog" class="icon-button" aria-label="关闭">×</button></div>
-    <p class="muted">选择要展示并持续采样的账户。凭据由本机 CLI 管理。</p>
-    <div id="available-accounts"></div>
+    <div class="dialog-header"><h2 id="dialog-title">添加账户</h2><button id="close-dialog" class="icon-button" aria-label="关闭">×</button></div>
+    <section id="account-picker">
+      <div id="login-providers"></div>
+      <section id="saved-accounts" hidden>
+        <h3>已停止采样的账户</h3>
+        <div id="available-accounts"></div>
+      </section>
+    </section>
+    <section id="provider-login" hidden>
+      <p id="login-target" hidden></p>
+      <p id="provider-status" class="muted" role="status"></p>
+      <div id="device-code-row" hidden>
+        <code id="device-code"></code><button id="copy-code" class="secondary">复制</button>
+      </div>
+      <a id="authorize" class="primary" target="_blank" rel="noopener noreferrer" hidden></a>
+      <form id="provider-form" autocomplete="off" hidden>
+        <label id="provider-label" for="provider-value"></label>
+        <input id="provider-value" type="password" autocomplete="off" spellcheck="false" required>
+        <button class="primary" id="finish-login" type="submit">完成登录</button>
+      </form>
+      <div class="dialog-actions">
+        <button id="back-to-providers" class="secondary">返回</button>
+        <button id="switch-login" class="secondary" hidden></button>
+        <button id="retry-login" class="primary" hidden>重试</button>
+      </div>
+    </section>
     <p id="account-error" class="error" role="alert"></p>
-    <div class="dialog-actions"><button id="reload-credentials" class="secondary">重新扫描</button><button id="save-accounts" class="primary">添加选中账户</button></div>
   </dialog>
   <dialog id="working-hours-dialog" aria-labelledby="working-hours-title">
     <form id="working-hours-form">

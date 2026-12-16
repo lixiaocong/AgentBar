@@ -7,7 +7,7 @@ import Testing
 func codexProHidesMonthlyWindowsInLiveAndCachedSnapshots() throws {
     let week = AgentQuotaMetric.usageWindow(windowMinutes: 10_080, usedPercent: 20, resetsAt: Date())
     let month = AgentQuotaMetric.usageWindow(windowMinutes: 43_200, usedPercent: 90, resetsAt: Date())
-    for plan in ["pro", "prolite", "Personal Pro", " PRO "] {
+    for plan in ["pro", "prolite", "self_serve_business_prolite", "Personal Pro", " PRO "] {
         let snapshot = visibilitySnapshot(plan: plan, metrics: [week, month])
         #expect(snapshot.metrics == [week])
         #expect(snapshot.highlightMetric == week)

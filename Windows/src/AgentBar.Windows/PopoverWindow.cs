@@ -875,8 +875,8 @@ public sealed class PopoverWindow : Window
     private static IReadOnlyList<string> AccountBadges(AgentProviderKind provider, AgentQuotaSnapshot? snapshot)
     {
         var values = provider == AgentProviderKind.Codex
-            ? new[] { Clean(snapshot?.SpaceLabel), UserFacingPlanLabel(snapshot?.PlanType) }
-            : new[] { UserFacingPlanLabel(snapshot?.PlanType), Clean(snapshot?.SpaceLabel) };
+            ? new[] { Clean(snapshot?.SpaceLabel), snapshot?.PlanBadge() }
+            : new[] { snapshot?.PlanBadge(), Clean(snapshot?.SpaceLabel) };
         var badges = new List<string>();
         foreach (var value in values)
         {
@@ -887,19 +887,6 @@ public sealed class PopoverWindow : Window
         }
 
         return badges;
-    }
-
-    private static string? UserFacingPlanLabel(string? value)
-    {
-        var cleaned = Clean(value);
-        if (cleaned is null)
-        {
-            return null;
-        }
-
-        return string.Equals(cleaned, "prolite", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : cleaned;
     }
 
     private static string? CompactAccountStateLabel(AgentAccountStatus status)

@@ -10,6 +10,16 @@ function inZone(zone, fn) {
   try { fn(); } finally { if (previous == null) delete process.env.TZ; else process.env.TZ = previous; }
 }
 
+test('Codex shows one workspace and plan badge, other providers retain both labels', () => {
+  const plan = 'self_serve_business_prolite';
+  assert.deepEqual(Q.accountBadges('codex', plan, 'Acme · Business'), ['Acme · Business']);
+  assert.deepEqual(Q.accountBadges('codex', plan, 'Business'), ['Business']);
+  assert.deepEqual(Q.accountBadges('codex', 'prolite', 'Personal Pro'), ['Personal Pro']);
+  assert.deepEqual(Q.accountBadges('codex', 'team', 'Acme · Team'), ['Acme · Team']);
+  assert.deepEqual(Q.accountBadges('codex', null, null), []);
+  assert.deepEqual(Q.accountBadges('githubCopilot', 'Pro', 'Acme'), ['Pro', 'Acme']);
+});
+
 test('history days follow local midnight and identify weekdays and weekends across ranges', () => inZone('Asia/Shanghai', () => {
   const start = at('2026-11-04T23:30:00+08:00'), end = at('2026-11-05T12:00:00+08:00');
   const days = Q.calendarDays(start, end);

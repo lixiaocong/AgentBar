@@ -289,7 +289,7 @@ struct AgentBarDesktopWidgetView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
 
-                    if let plan = userFacingPlanLabel(state.snapshot?.planType) {
+                    if let plan = state.snapshot?.planBadge {
                         detailPill(label: "", value: plan)
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -478,12 +478,14 @@ struct AgentBarDesktopWidgetView: View {
         for state: AgentWidgetProviderState,
         snapshot: AgentQuotaSnapshot
     ) -> (label: String, value: String)? {
-        if state.provider == .codex,
-           let workspace = trimmedDetailValue(snapshot.spaceLabel) {
+        if state.provider == .codex {
+            // The subtitle already includes the workspace when an account name is available.
+            guard state.displayLabel == nil,
+                  let workspace = trimmedDetailValue(snapshot.spaceLabel) else { return nil }
             return ("Workspace", workspace)
         }
 
-        if let plan = trimmedDetailValue(snapshot.planType) {
+        if let plan = snapshot.planBadge {
             return ("Plan", plan)
         }
 
@@ -497,19 +499,6 @@ struct AgentBarDesktopWidgetView: View {
         }
 
         return trimmed
-    }
-
-    private func userFacingPlanLabel(_ value: String?) -> String? {
-        guard let trimmed = trimmedDetailValue(value) else {
-            return nil
-        }
-
-        switch trimmed.lowercased() {
-        case "prolite":
-            return nil
-        default:
-            return trimmed
-        }
     }
 
     private func emptyState(title: String, message: String) -> some View {

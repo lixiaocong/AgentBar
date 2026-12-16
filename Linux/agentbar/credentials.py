@@ -1,162 +1,151 @@
-"""Read the server user's CLI profiles; never expose credentials through HTTP."""
+"""Identities and credentials from AgentBar's own provider sign-ins."""
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
-import os
-import platform
-import shutil
-import subprocess
+import math
 import time
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from typing import Optional
 
 from .models import PROVIDERS
 
 
+class LoginError(Exception):
+    """Only display messages safe to send to the browser."""
+
+
+def account_key(provider, identity):
+    # 沿用旧版历史键，同一个账户重新授权后继续写入原来的历史。
+    return hashlib.sha256((provider + "::" + identity).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Credential:
+    key: str
+    provider: str
+    label: str
+    token: str = field(default="", repr=False)
+    refresh_token: Optional[str] = field(default=None, repr=False)
+    expires_at: Optional[float] = None
+    enabled: bool = True
+    account_id: Optional[str] = None
+    subject: Optional[str] = None
+    space_id: Optional[str] = None
+    space_name: Optional[str] = None
+
+    def public(self):
+        return dict(key=self.key, provider=self.provider, label=self.label, space=self.space_name)
+
+    def same_codex_account(self, other):
+        if self.account_id != other.account_id:
+            return False
+        if self.space_id and other.space_id:
+            if self.space_id.lower() != other.space_id.lower():
+                return False
+        elif self.space_name and other.space_name and self.space_name.lower() != other.space_name.lower():
+            return False
+        if self.subject and other.subject:
+            return self.subject == other.subject
+        return self.label.lower() == other.label.lower()
+
+
 def jwt_claims(token):
+    # 仅解析从固定的 OAuth 令牌端点拿到的响应，不接受浏览器提交的 ID token。
     try:
         payload = token.split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except (ValueError, IndexError, TypeError):
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return claims if isinstance(claims, dict) else {}
+    except (ValueError, IndexError, TypeError, AttributeError):
         return {}
 
 
-def read_json(path):
-    with Path(path).open() as stream:
-        data = json.load(stream)
-    if not isinstance(data, dict):
-        raise ValueError("Expected a JSON object")
-    return data
+def first_text(data, *keys):
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
-@dataclass
-class Credential:
-    provider: str
-    path: Path
-    selector: str
-    identity: str
-    label: str
-    token: str = field(repr=False)
-    raw: dict = field(repr=False)
-    document: dict = field(repr=False)
+def codex_space(auth):
+    organizations = [org for org in auth.get("organizations") or [] if isinstance(org, dict)]
+    selected = first_text(auth, "current_organization_id", "default_organization_id", "organization_id", "workspace_id")
+    if not organizations:
+        return selected, None
 
-    @property
-    def key(self):
-        # 登录切换必须创建独立历史，不能把同一路径下的不同账户合并。
-        return hashlib.sha256((self.provider + "::" + self.identity).encode()).hexdigest()
+    def org_id(org):
+        return first_text(org, "id", "organization_id", "workspace_id")
+
+    organization = next((org for org in organizations if selected and org_id(org) == selected), None)
+    if not organization:
+        organization = next((org for flag in ("is_default", "is_personal") for org in organizations
+                             if str(org.get(flag)).lower() in ("true", "1", "yes")), None)
+    organization = organization or organizations[0]
+    return org_id(organization), first_text(organization, "title", "name", "display_name", "workspace_name")
 
 
-def parse_credentials(provider, path, document, label=None):
-    if provider == "codex":
-        raw = document.get("tokens") or {}
-        token = raw.get("access_token")
-        claims = jwt_claims(raw.get("id_token") or token or "")
-        profile = claims.get("https://api.openai.com/profile", {})
-        auth = claims.get("https://api.openai.com/auth", {})
-        account = raw.get("account_id") or auth.get("chatgpt_account_id") or ""
-        user = claims.get("sub") or claims.get("email") or profile.get("email") or ""
-        identity = (account + ":" + user) if account or user else None
-        name = claims.get("email") or profile.get("email") or claims.get("name") or "Codex account"
-        rows = [("tokens", raw, token, identity, name)]
-    elif provider == "claude":
-        raw = document.get("claudeAiOauth") or {}
-        token = raw.get("accessToken")
-        profile = document.get("oauthAccount") or {}
-        identity = profile.get("accountUuid") or jwt_claims(token or "").get("sub")
-        rows = [("claudeAiOauth", raw, token, identity, profile.get("emailAddress") or "Claude account")]
+def token_fields(tokens, previous=None):
+    access = first_text(tokens, "access_token")
+    if not access:
+        raise LoginError("授权服务没有返回有效的访问凭据，请重新登录。")
+    refresh = first_text(tokens, "refresh_token") or (previous.refresh_token if previous else None)
+    expiry = jwt_claims(access).get("exp")
+    if tokens.get("expires_in") is not None:
+        expiry = time.time() + float(tokens["expires_in"])
+    if not isinstance(expiry, (int, float)) or not math.isfinite(expiry):
+        expiry = None
+    return dict(token=access, refresh_token=refresh, expires_at=expiry)
+
+
+def codex_credential(tokens, previous=None):
+    fields = token_fields(tokens, previous)
+    if not fields["refresh_token"]:
+        raise LoginError("Codex 没有返回可续期的登录凭据，请重新授权。")
+    if previous and not tokens.get("id_token"):
+        auth = jwt_claims(fields["token"]).get("https://api.openai.com/auth") or {}
+        new_id = first_text(auth, "chatgpt_account_id")
+        if new_id and new_id != previous.account_id:
+            raise LoginError("续期返回了不同的 Codex 账户，请重新登录原账户。")
+        return replace(previous, **fields)
+    claims = jwt_claims(tokens.get("id_token"))
+    auth = claims.get("https://api.openai.com/auth") or {}
+    profile = claims.get("https://api.openai.com/profile") or {}
+    account_id = first_text(auth, "chatgpt_account_id")
+    email = first_text(claims, "email") or first_text(profile, "email")
+    subject = first_text(claims, "sub")
+    if not account_id or not (subject or email):
+        raise LoginError("无法识别 ChatGPT 账户和工作区，请重新登录。")
+    space_id, space_name = codex_space(auth)
+    key = account_key("codex", account_id + ":" + (subject or email))
+    credential = Credential(key, "codex", email or first_text(claims, "name") or "Codex",
+                            account_id=account_id, subject=subject, space_id=space_id, space_name=space_name, **fields)
+    if previous:
+        if not previous.same_codex_account(credential):
+            raise LoginError("续期返回了不同的 Codex 账户或工作区，请重新登录原账户。")
+        return replace(credential, key=previous.key, space_id=space_id or previous.space_id,
+                       space_name=space_name or previous.space_name)
+    return credential
+
+
+def profile_credential(provider, tokens, profile):
+    if provider == "githubCopilot":
+        login = first_text(profile, "login")
+        identity = str(profile["id"]) if profile.get("id") else login
+        label = "@" + login if login else None
     elif provider == "gemini":
-        claims = jwt_claims(document.get("id_token", ""))
-        rows = [("", document, document.get("access_token"), claims.get("sub") or claims.get("email"),
-                 claims.get("email") or "Gemini account")]
-    elif provider == "githubCopilot":
-        rows = []
-        for key, token in (document.get("copilot_tokens") or {}).items():
-            host, _, user = key.rpartition(":")
-            if host == "https://github.com" and user:
-                rows.append((key, {}, token, user, "@" + user))
-        rows += [(host, raw, raw.get("oauth_token"), raw.get("user"), "@" + raw.get("user", "GitHub"))
-                 for host, raw in document.items() if host.startswith("github.com") and isinstance(raw, dict)]
+        label = first_text(profile, "email", "name")
+        identity = first_text(profile, "id", "email")
+    elif provider == "claude":
+        account = profile.get("account") or {}
+        email = first_text(account, "email_address", "emailAddress", "email") or first_text(
+            profile, "email_address", "emailAddress", "email")
+        identity = first_text(account, "uuid", "id") or first_text(profile, "account_uuid", "accountUuid") or email
+        label = email or first_text(account, "display_name", "displayName", "name")
     else:
-        rows = [("", document, document.get("access_token") or document.get("token"),
-                 document.get("account_id") or label, label or PROVIDERS[provider])]
-    return [Credential(provider, Path(path), selector, str(identity or Path(path).resolve()),
-                       label or name, token, raw, document)
-            for selector, raw, token, identity, name in rows if isinstance(token, str) and token.strip()]
-
-
-class CredentialSource:
-    def __init__(self, home=None, config=None):
-        self.home = Path(home or Path.home())
-        self.config = Path(config) if config else None
-        self._keyring_cache = None
-
-    def copilot_keyring_tokens(self, config_path):
-        signature = (config_path.stat().st_mtime_ns, config_path.stat().st_size)
-        now = time.monotonic()
-        if self._keyring_cache and self._keyring_cache[0] == signature and self._keyring_cache[1] > now:
-            return self._keyring_cache[2]
-        tokens = {}
-        executable, node = shutil.which("copilot"), shutil.which("node")
-        architecture = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine())
-        if executable and node and architecture:
-            native = Path(executable).resolve().parent / "prebuilds" / ("linux-" + architecture) / "keytar.node"
-            if native.is_file():
-                try:
-                    result = subprocess.run([node, str(Path(__file__).with_name("copilot_keyring.cjs")), str(native)],
-                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
-                    decoded = json.loads(result.stdout)
-                    if isinstance(decoded, dict):
-                        tokens = {key: value for key, value in decoded.items() if isinstance(value, str)}
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    pass
-        self._keyring_cache = (signature, now + 15, tokens)
-        return tokens
-
-    def discover(self, providers=None):
-        if providers is not None and not providers:
-            return [], []
-        home = self.home
-        codex = Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
-        claude = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(home / ".claude")))
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config")))
-        copilot = Path(os.environ.get("COPILOT_HOME", str(home / ".copilot")))
-        paths = [("codex", codex / "auth.json", None),
-                 ("claude", claude / ".credentials.json", None),
-                 ("gemini", home / ".gemini/oauth_creds.json", None),
-                 ("githubCopilot", copilot / "config.json", None),
-                 ("githubCopilot", config_home / "github-copilot/apps.json", None),
-                 ("githubCopilot", config_home / "github-copilot/hosts.json", None)]
-        errors = []
-        if self.config and self.config.exists():
-            try:
-                for account in read_json(self.config).get("accounts", []):
-                    if account["provider"] not in PROVIDERS:
-                        raise ValueError("Unknown provider")
-                    paths.append((account["provider"], Path(account["credentials_file"]).expanduser(), account.get("label")))
-            except (ValueError, OSError, KeyError, TypeError):
-                errors.append("Could not read accounts configuration; check the file format and permissions.")
-        accounts = {}
-        for provider, path, label in paths:
-            if providers is not None and provider not in providers:
-                continue
-            if not path.exists():
-                continue
-            try:
-                if path == copilot / "config.json" and path.stat().st_size == 0:
-                    continue
-                document = read_json(path)
-                if provider == "githubCopilot" and document.get("logged_in_users") and not document.get("store_token_plaintext"):
-                    tokens = dict(document.get("copilot_tokens") or {})
-                    tokens.update(self.copilot_keyring_tokens(path))
-                    document = dict(document, copilot_tokens=tokens)
-                if provider == "claude" and not document.get("oauthAccount"):
-                    metadata_path = home / ".claude.json"
-                    if metadata_path.exists():
-                        document = dict(document, oauthAccount=read_json(metadata_path).get("oauthAccount", {}))
-                for credential in parse_credentials(provider, path, document, label):
-                    accounts.setdefault(credential.key, credential)
-            except (OSError, ValueError, TypeError, AttributeError):
-                errors.append("Could not read %s credentials; check the local CLI login." % PROVIDERS[provider])
-        return list(accounts.values()), errors
+        raise LoginError("不支持这个服务。")
+    if not identity:
+        raise LoginError("无法确认授权的账户，请重新登录。")
+    return Credential(account_key(provider, identity), provider, label or PROVIDERS[provider],
+                      subject=identity, **token_fields(tokens))

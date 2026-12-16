@@ -8,19 +8,19 @@ import threading
 from pathlib import Path
 
 from .collector import Collector
-from .accounts import AccountSelection
-from .credentials import CredentialSource
+from .accounts import AccountStore
 from .history import HistoryStore
 from .server import Server, access_key
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AgentBar Linux Web — read local CLI credentials and collect quota history")
+    parser = argparse.ArgumentParser(description="AgentBar Linux Web — browser sign-in and quota history")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--interval", type=int, default=60, help="Polling interval in seconds (minimum 10)")
     parser.add_argument("--data-dir", type=Path, default=Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "agentbar")
-    parser.add_argument("--config", type=Path, default=Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "agentbar/config.json")
+    # 兼容已安装的旧版 systemd unit，忽略其中的 CLI 配置路径。
+    parser.add_argument("--config", help=argparse.SUPPRESS)
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
     args = parser.parse_args()
@@ -37,8 +37,7 @@ def main():
         parser.error("AgentBar is already running with this data directory")
     key_path = args.data_dir / "web-access-key"
     history = HistoryStore(args.data_dir / "quota-history.sqlite3")
-    selection = AccountSelection(args.data_dir / "accounts.json")
-    collector = Collector(CredentialSource(config=args.config), history, selection, args.interval)
+    collector = Collector(AccountStore(args.data_dir), history, args.interval)
     server = Server((args.host, args.port), collector, access_key(key_path))
     if args.tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

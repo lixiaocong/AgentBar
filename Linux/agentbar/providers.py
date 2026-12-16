@@ -9,7 +9,6 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from .models import metric, snapshot, timestamp, rounded
-from .credentials import jwt_claims
 
 
 class ProviderError(Exception):
@@ -222,13 +221,9 @@ class ProviderClient:
         self.request = request
 
     def load(self, credential):
-        return self.fetch(credential)
-
-    def fetch(self, credential):
         c, get = credential, self.request
         if c.provider == "codex":
-            account_id = c.raw.get("account_id")
-            headers = {"ChatGPT-Account-Id": account_id} if account_id else {}
+            headers = {"ChatGPT-Account-Id": c.account_id}
             usage = get("https://chatgpt.com/backend-api/wham/usage", c.token, headers=headers)
             reset_credits = None
             try:
@@ -236,10 +231,7 @@ class ProviderClient:
                 reset_credits = decode_reset_credits(get("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", c.token, headers=credit_headers))
             except (ProviderError, ValueError, TypeError, AttributeError):
                 pass
-            auth = jwt_claims(c.raw.get("id_token") or "").get("https://api.openai.com/auth", {})
-            organizations = auth.get("organizations") or []
-            organization = next((org for org in organizations if org.get("is_default")), organizations[0] if organizations else {})
-            return decode_codex(usage, c.label, space=organization.get("title") or organization.get("name"), reset_credits=reset_credits)
+            return decode_codex(usage, c.label, space=c.space_name, reset_credits=reset_credits)
         if c.provider == "githubCopilot":
             return decode_copilot(get("https://api.github.com/copilot_internal/user", c.token), c.label)
         if c.provider == "gemini":

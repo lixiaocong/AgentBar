@@ -347,7 +347,7 @@ struct SettingsView: View {
             return ("Workspace", workspace)
         }
 
-        if let plan = trimmedSettingValue(snapshot.planType) {
+        if let plan = snapshot.planBadge {
             return ("Plan", plan)
         }
 

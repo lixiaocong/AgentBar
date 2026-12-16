@@ -150,7 +150,7 @@ public struct CodexQuotaService: Sendable {
         return AgentQuotaSnapshot(
             provider: .codex,
             accountLabel: accountLabel,
-            spaceLabel: displaySpaceLabel(
+            spaceLabel: Self.displaySpaceLabel(
                 rawSpaceLabel: spaceLabel,
                 planType: payload.planType
             ),
@@ -263,7 +263,7 @@ public struct CodexQuotaService: Sendable {
         return label
     }
 
-    private func displaySpaceLabel(
+    static func displaySpaceLabel(
         rawSpaceLabel: String?,
         planType: String?
     ) -> String? {
@@ -293,14 +293,14 @@ public struct CodexQuotaService: Sendable {
         return trimmedLabel(rawSpaceLabel)
     }
 
-    private func isGenericPersonalSpaceLabel(_ label: String) -> Bool {
+    private static func isGenericPersonalSpaceLabel(_ label: String) -> Bool {
         let normalized = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized == "personal" ||
             normalized == "personal workspace" ||
             normalized == "personal org"
     }
 
-    private func workspaceDisplayName(from label: String) -> String {
+    private static func workspaceDisplayName(from label: String) -> String {
         label.replacingOccurrences(
             of: #"(?i)\s+workspace\s+#(\d+)$"#,
             with: "",
@@ -308,7 +308,7 @@ public struct CodexQuotaService: Sendable {
         )
     }
 
-    private func businessPlanFallbackLabel(_ normalizedPlan: String) -> String {
+    private static func businessPlanFallbackLabel(_ normalizedPlan: String) -> String {
         if normalizedPlan.contains("enterprise") {
             return "Enterprise"
         }
@@ -324,7 +324,7 @@ public struct CodexQuotaService: Sendable {
         return "Business"
     }
 
-    private func isBusinessPlan(_ normalizedPlan: String) -> Bool {
+    private static func isBusinessPlan(_ normalizedPlan: String) -> Bool {
         normalizedPlan.contains("team") ||
             normalizedPlan.contains("business") ||
             normalizedPlan.contains("enterprise") ||
@@ -332,7 +332,7 @@ public struct CodexQuotaService: Sendable {
             normalizedPlan.contains("edu")
     }
 
-    private func trimmedLabel(_ value: String?) -> String? {
+    private static func trimmedLabel(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
             return nil
@@ -369,10 +369,10 @@ public struct CodexQuotaService: Sendable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(CodexWorkspaceSettingsPayload.self, from: data)
-        return trimmedLabel(payload.workspaceName) ??
-            trimmedLabel(payload.displayName) ??
-            trimmedLabel(payload.name) ??
-            trimmedLabel(payload.publicDisplayName)
+        return Self.trimmedLabel(payload.workspaceName) ??
+            Self.trimmedLabel(payload.displayName) ??
+            Self.trimmedLabel(payload.name) ??
+            Self.trimmedLabel(payload.publicDisplayName)
     }
 
     private func percentEncodedPathSegment(_ value: String) -> String {

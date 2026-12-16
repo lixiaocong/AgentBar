@@ -120,6 +120,19 @@ public sealed record AgentQuotaSnapshot(
     IReadOnlyList<AgentQuotaMetric> Metrics,
     DateTimeOffset UpdatedAt)
 {
+    public string? PlanBadge()
+    {
+        if (string.IsNullOrWhiteSpace(PlanType)) return null;
+        var plan = PlanType.Trim();
+        if (Provider != AgentProviderKind.Codex) return plan;
+
+        var label = CodexQuotaService.DisplaySpaceLabel(null, plan) ?? plan;
+        var space = SpaceLabel?.Trim();
+        return string.Equals(space, label, StringComparison.OrdinalIgnoreCase)
+            || space?.EndsWith(" - " + label, StringComparison.OrdinalIgnoreCase) == true
+            ? null : label;
+    }
+
     public AgentQuotaMetric? HighlightMetric => Metrics
         .Where(metric => metric.ParticipatesInOverallQuotaStatus)
         .OrderByDescending(metric => metric.UsedPercent)

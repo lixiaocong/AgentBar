@@ -388,7 +388,7 @@ public sealed class CodexQuotaService(
         return updated;
     }
 
-    private static string? DisplaySpaceLabel(string? rawSpaceLabel, string? planType)
+    internal static string? DisplaySpaceLabel(string? rawSpaceLabel, string? planType)
     {
         var normalizedPlan = planType?.Trim().ToLowerInvariant() ?? "";
         if (IsBusinessPlan(normalizedPlan))
