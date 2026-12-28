@@ -121,10 +121,21 @@ final class AppModel {
         }
     }
 
+    let holidays: HolidayCalendar
+    // 周排班是用户设置，日期例外来自独立缓存。Widget 只需读取合并后的快照。
     var workingHours: AgentQuotaWorkingHours {
+        get {
+            var schedule = weeklySchedule
+            schedule.dayOverrides = holidays.days
+            return schedule
+        }
+        set { weeklySchedule = .init(weeklyHours: newValue.weeklyHours) }
+    }
+
+    private var weeklySchedule: AgentQuotaWorkingHours {
         didSet {
-            guard workingHours != oldValue else { return }
-            if let data = try? JSONEncoder().encode(workingHours) {
+            guard weeklySchedule != oldValue else { return }
+            if let data = try? JSONEncoder().encode(weeklySchedule) {
                 userDefaults.set(data, forKey: Self.workingHoursDefaultsKey)
             }
             persistWidgetState()
@@ -257,8 +268,10 @@ final class AppModel {
         refreshIntervalSeconds = Self.normalizedRefreshInterval(
             userDefaults.object(forKey: Self.refreshIntervalDefaultsKey) as? Int
         )
-        workingHours = userDefaults.data(forKey: Self.workingHoursDefaultsKey)
+        holidays = HolidayCalendar(defaults: userDefaults)
+        weeklySchedule = userDefaults.data(forKey: Self.workingHoursDefaultsKey)
             .flatMap { try? JSONDecoder().decode(AgentQuotaWorkingHours.self, from: $0) } ?? .default
+        holidays.onChange = { [weak self] in self?.persistWidgetState() }
 
         if startImmediately {
             start()
@@ -655,6 +668,7 @@ final class AppModel {
     }
 
     func refreshNow() {
+        holidays.refresh()
         if isRefreshing {
             needsRefreshAfterCurrentRun = true
             return

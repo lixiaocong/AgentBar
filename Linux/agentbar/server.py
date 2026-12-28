@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import ssl
 import time
 from http.cookies import SimpleCookie, CookieError
@@ -13,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .credentials import LoginError
+from .holidays import HolidayStore
 from .models import PROVIDERS
 from .oauth import token_account
 from .providers import ProviderError
@@ -26,6 +28,10 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8")}
 ASSETS.update({"/provider-logos/" + provider + ".svg": ("provider-logos/" + provider + ".svg", "image/svg+xml")
                for provider in ("codex", "githubCopilot", "gemini", "claude", "zai", "junie")})
+
+
+def valid_account_key(key):
+    return isinstance(key, str) and len(key) == 64 and all(c in "0123456789abcdef" for c in key)
 
 
 def access_key(path):
@@ -48,6 +54,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, collector, key):
         super().__init__(address, Handler)
         self.collector = collector
+        self.holidays = HolidayStore(collector.store.path.parent / "holidays") if collector else None
         self.key = key
         self.failed_logins = {}
         import threading
@@ -138,18 +145,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, self.server.collector.state())
             elif path.path == "/api/available-accounts":
                 self.respond(200, self.server.collector.available_accounts())
+            elif path.path == "/api/holidays/countries":
+                self.respond(200, self.server.holidays.countries())
+            elif path.path == "/api/holidays":
+                params = parse_qs(path.query)
+                try:
+                    result = self.server.holidays.calendar(params["country"][0], int(params["year"][0]))
+                except (KeyError, ValueError):
+                    self.respond(400, {"error": "Invalid holiday country or year"})
+                    return
+                self.respond(200, result)
             elif path.path == "/api/history/accounts":
                 self.respond(200, self.server.collector.history_accounts())
-            elif path.path == "/api/history":
+            elif path.path in ("/api/history", "/api/history/summary"):
                 params = parse_qs(path.query)
                 key = params.get("account", [""])[0]
                 range_name = params.get("range", ["day"])[0]
-                if len(key) != 64 or any(c not in "0123456789abcdef" for c in key) or range_name not in RANGES:
+                if not valid_account_key(key) or range_name not in RANGES:
                     self.respond(400, {"error": "Invalid account or history range"})
                     return
                 collector = self.server.collector
-                self.respond(200, collector.history.query(key, RANGES[range_name],
-                                                         configured=collector.store.is_active(key)))
+                if path.path == "/api/history/summary":
+                    self.respond(200, collector.history.account_counts(key))
+                else:
+                    self.respond(200, collector.history.query(key, RANGES[range_name],
+                                                             configured=collector.store.is_active(key)))
             else:
                 self.respond(404, {"error": "Not found"})
         except Exception:
@@ -237,9 +257,20 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/refresh":
             self.server.collector.request_refresh()
             self.respond(202, {"ok": True})
+        elif path == "/api/history/delete":
+            key = body.get("key")
+            if not valid_account_key(key):
+                self.respond(400, {"error": "无效的账户标识。"})
+                return
+            try:
+                counts = self.server.collector.delete_account_history(key)
+            except (sqlite3.Error, OSError):
+                self.respond(500, {"error": "无法删除用量历史，请检查服务器存储后重试。"})
+            else:
+                self.respond(200, counts)
         elif path == "/api/accounts":
             key, enabled = body.get("key"), body.get("enabled")
-            if not isinstance(key, str) or len(key) != 64 or not isinstance(enabled, bool):
+            if not valid_account_key(key) or not isinstance(enabled, bool):
                 self.respond(400, {"error": "Expected an account key and enabled boolean"})
                 return
             try:

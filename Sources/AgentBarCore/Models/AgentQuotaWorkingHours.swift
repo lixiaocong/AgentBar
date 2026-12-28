@@ -16,6 +16,8 @@ public struct AgentQuotaWorkingHours: Codable, Equatable, Sendable {
 
     // Monday first, with one independently selected set of local hours per day.
     public private(set) var weeklyHours: [[Int]]
+    // 本地自然日 yyyy-MM-dd。true 放假，false 补班，不存在则沿用每周排班。
+    public var dayOverrides: [String: Bool] = [:]
 
     public init(weeklyHours: [[Int]]) {
         self.weeklyHours = Weekday.allCases.map { day in
@@ -49,9 +51,20 @@ public struct AgentQuotaWorkingHours: Codable, Equatable, Sendable {
         weeklyHours[day.rawValue] = hours.sorted()
     }
 
-    func hourRanges(on day: Weekday) -> [Range<Int>] {
+    public func dayOverride(on date: Date, calendar: Calendar) -> Bool? {
+        guard !dayOverrides.isEmpty else { return nil }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let parts = gregorian.dateComponents([.year, .month, .day], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        return dayOverrides[String(format: "%04d-%02d-%02d", year, month, day)]
+    }
+
+    func hourRanges(on day: Weekday, override: Bool? = nil) -> [Range<Int>] {
+        if override == true { return [] }
+        let makeup = override == false ? weeklyHours.prefix(5).first(where: { !$0.isEmpty }) : nil
         var ranges: [Range<Int>] = []
-        for hour in hours(on: day) {
+        for hour in makeup ?? hours(on: day) {
             if let last = ranges.last, last.upperBound == hour {
                 ranges[ranges.count - 1] = last.lowerBound..<(hour + 1)
             } else {
@@ -63,6 +76,7 @@ public struct AgentQuotaWorkingHours: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case weeklyHours
+        case dayOverrides
         case hours
         case startHour
         case endHour
@@ -86,10 +100,14 @@ public struct AgentQuotaWorkingHours: Codable, Equatable, Sendable {
                 endHour: try container.decode(Int.self, forKey: .endHour)
             )
         }
+        dayOverrides = try container.decodeIfPresent([String: Bool].self, forKey: .dayOverrides) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(weeklyHours, forKey: .weeklyHours)
+        if !dayOverrides.isEmpty {
+            try container.encode(dayOverrides, forKey: .dayOverrides)
+        }
     }
 }

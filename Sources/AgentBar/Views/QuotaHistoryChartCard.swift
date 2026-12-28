@@ -244,7 +244,7 @@ private struct QuotaHistoryPlot: View {
                 GeometryReader { layout in
                     if let anchor = proxy.plotFrame {
                         let frame = layout[anchor]
-                        HistoryCalendarBands(timeline: timeline, showDayFill: projection.periods.isEmpty)
+                        HistoryCalendarBands(timeline: timeline, showDayFill: projection.periods.isEmpty, workingHours: workingHours)
                             .frame(width: frame.width, height: frame.height + HistoryCalendarBands.headerHeight)
                             .position(x: frame.midX, y: frame.midY - HistoryCalendarBands.headerHeight / 2)
                     }
@@ -373,6 +373,7 @@ private struct HistoryCalendarBands: View {
     static let headerHeight: CGFloat = 22
     let timeline: QuotaHistoryTimeline
     let showDayFill: Bool
+    let workingHours: AgentQuotaWorkingHours
 
     var body: some View {
         Canvas { context, size in
@@ -381,7 +382,7 @@ private struct HistoryCalendarBands: View {
                 let endX = timeline.fraction(at: day.end) * size.width
                 let width = endX - x
                 let weekday = timeline.calendar.component(.weekday, from: day.start)
-                let weekend = weekday == 1 || weekday == 7
+                let weekend = workingHours.dayOverride(on: day.start, calendar: timeline.calendar) ?? (weekday == 1 || weekday == 7)
                 let tint: Color = weekend ? .blue : .primary
                 let band = CGRect(x: x, y: 0, width: width, height: size.height)
                 if showDayFill {

@@ -180,6 +180,24 @@ class HistoryStore:
             return [dict(row) for row in db.execute("""SELECT * FROM accounts WHERE EXISTS
                 (SELECT 1 FROM windows WHERE account_key=accounts.key) ORDER BY provider,label""")]
 
+    def account_counts(self, key):
+        # 确认删除时统计所有已存窗口，不受图表的时间范围、可见性和降采样影响。
+        with self.connect() as db:
+            return dict(db.execute("""
+                SELECT COUNT(*) AS windowCount,
+                       COALESCE(SUM((SELECT COUNT(*) FROM samples WHERE window_id=w.id)), 0) AS sampleCount
+                FROM windows w WHERE account_key=?""", (key,)).fetchone())
+
+    def delete_account_history(self, key):
+        # 现有表没有级联删除，按外键依赖顺序在同一事务中清理。
+        with self.connect() as db:
+            samples = db.execute("""DELETE FROM samples WHERE window_id IN
+                (SELECT id FROM windows WHERE account_key=?)""", (key,)).rowcount
+            windows = db.execute("DELETE FROM windows WHERE account_key=?", (key,)).rowcount
+            db.execute("DELETE FROM reported_windows WHERE account_key=?", (key,))
+            db.execute("DELETE FROM accounts WHERE key=?", (key,))
+            return dict(sampleCount=samples, windowCount=windows)
+
     def query(self, key, seconds=None, now=None, configured=False):
         now = time.time() if now is None else now
         start = now - seconds if seconds is not None else None

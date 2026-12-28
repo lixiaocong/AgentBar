@@ -336,6 +336,27 @@ actor QuotaHistoryStore: QuotaHistoryQuerying {
         return deleted
     }
 
+    func accountCounts(for accountKey: String) async throws -> (sampleCount: Int, windowCount: Int) {
+        // Count all stored windows on demand, including those hidden in the chart.
+        let database = try openDatabaseIfNeeded()
+        let statement = try prepare(
+            """
+            SELECT COUNT(*), COALESCE(SUM((SELECT COUNT(*) FROM history_samples WHERE window_id = w.id)), 0)
+            FROM history_windows w WHERE w.account_key = ?
+            """,
+            database: database
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind(accountKey, to: 1, in: statement, database: database)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw sqliteError(database: database, operation: "count account history")
+        }
+        return (
+            sampleCount: Int(sqlite3_column_int64(statement, 1)),
+            windowCount: Int(sqlite3_column_int64(statement, 0))
+        )
+    }
+
     func deleteAccountHistory(accountKey: String) async throws {
         let database = try openDatabaseIfNeeded()
         let statement = try prepare(

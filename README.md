@@ -14,7 +14,7 @@ Click AgentBar in the menu bar to see every active quota window for the selected
 
 ### Settings
 
-Settings lets you add or remove accounts, choose what appears in the menu bar, change the refresh interval, and manage quota history.
+Settings lets you add accounts, stop sampling, choose what appears in the menu bar, change the refresh interval, and manage quota history.
 
 <img src="Resources/Screenshots/settings.png" alt="AgentBar settings window" width="460">
 
@@ -60,7 +60,7 @@ AgentBar is a menu bar app, so it does not open a normal Dock window. If macOS a
 
 ## Add Accounts
 
-For Linux, see the [Linux Web guide](Linux/README.md). Run `python3 -m agentbar` from `Linux/`, or install its systemd user service with `bash Linux/install-service.sh`. Use **Add Account** in the Web dashboard to sign in to each account. Removing an account stops collection and preserves its saved login and history.
+For Linux, see the [Linux Web guide](Linux/README.md). Run `python3 -m agentbar` from `Linux/`, or install its systemd user service with `bash Linux/install-service.sh`. Use **Add Account** in the Web dashboard to sign in to each account.
 
 Open **Settings...** from AgentBar:
 
@@ -70,11 +70,21 @@ Open **Settings...** from AgentBar:
 
 You can add more than one account, then choose which accounts are represented in the menu bar or system tray.
 
-## Quota History on macOS
+## Public holidays on macOS and Linux Web
 
-Choose **History...** from the AgentBar window to review quota changes over time. AgentBar records changes while it is running and keeps the history on this Mac until you clear it from Settings.
+Turn on **Exclude public holidays** in **Working Hours** and select a country or region. The setting is off by default. Each browser and Mac uses its own selection and local time zone. Holiday hours count toward neither the total nor the remaining working time in a quota window. Actual balances, reset times and sampling remain unchanged.
 
-History recording is enabled by default. You can turn it off, remove older records, or clear all history at any time.
+Mainland China uses [holiday-cn](https://github.com/NateScarlet/holiday-cn) for announced breaks and make-up days. **Include make-up workdays** uses the first nonempty Monday–Friday schedule. Turn it off to keep your usual weekly schedule on those dates. The US uses [OPM observed federal holidays](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/). Other regions use nationwide public holidays from [Nager.Holidays](https://nagerholidays.com/api). Local and employer-specific closures can differ.
+
+The Mac app and Linux server fetch calendar data independently and cache it for a day. The Mac widget receives the resolved schedule from the app. If a calendar cannot be refreshed, AgentBar keeps the last valid copy or falls back to weekly hours for missing dates. New calendars are downloaded without an app update.
+
+## Quota History on macOS and Linux Web
+
+**Stop Sampling** hides an account from the overview and preserves its saved login and history. Use Settings on macOS or the account card on Linux Web.
+
+To delete one account’s history, select it in **History** and click the trash button. Review the account, sample count, and quota window count before confirming. This permanently deletes all dates for that account, including hidden windows. It preserves the login and sampling settings. Active accounts start a new history on the next successful refresh.
+
+On macOS, you can also right-click an account in the History sidebar. Settings lets you turn off history recording, remove older records, or clear all history.
 
 ## Desktop Widget on macOS
 

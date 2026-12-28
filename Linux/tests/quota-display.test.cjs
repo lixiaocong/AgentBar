@@ -221,3 +221,50 @@ test('provider totals require all matching windows and exclude GPT reserve', () 
   assert.deepEqual(Q.completeAggregates([first, null]), []);
   assert.deepEqual(Q.completeAggregates([first, {metrics: []}]), []);
 });
+
+test('holidays reduce both the weekly budget and remaining hours across the year boundary', () => inZone('Asia/Shanghai', () => {
+  const days = {'2027-01-01': true};
+  const now = at('2026-12-30T17:00:00+08:00');
+  const reset = at('2027-01-04T00:00:00+08:00');
+  const weekly = 7 * 86400;
+  near(Q.baselineRemainingPercent(reset, weekly, now), 40);
+  near(Q.baselineRemainingPercent(reset, weekly, now, Q.defaultWorkingHours, days), 25);
+  const rows = [{sampled_at: now, used: 7500, resets_at: reset}];
+  const projected = Q.projectHistory(rows, weekly, true, now, Q.defaultWorkingHours, null, days);
+  near(projected.periods[0][0].remaining, 25);
+  assert.equal(projected.nextReset, reset);
+  assert.deepEqual(projected.segments, [rows]);
+  assert.equal(Q.metricState({id: 'seven_day', usedPercent: 75, resetsAt: reset}, now, Q.defaultWorkingHours, days), 'healthy');
+  assert.equal(Q.stateFor(25, reset, weekly, now), 'empty');
+  assert.equal(Q.calendarDays(now, reset, days).find(d => d.date === '2027-01-01').isOffDay, true);
+}));
+
+test('a holiday freezes all budget thresholds but does not drop actual usage or hide exhaustion', () => inZone('America/New_York', () => {
+  const days = {'2026-11-01': true};
+  const hours = Array.from({length: 7}, () => Array.from({length: 24}, (_, i) => i));
+  const start = at('2026-11-01T00:00:00-04:00'), end = at('2026-11-02T00:00:00-05:00');
+  const reset = end + 4 * 3600;
+  const rows = [{sampled_at: start - 3600, used: 1000, resets_at: reset}, {sampled_at: end, used: 2000, resets_at: reset}];
+  const period = Q.projectHistory(rows, 33 * 3600, true, end, hours, null, days).periods[0];
+  const a = period.find(p => p.time === start), b = period.find(p => p.time === end);
+  near(a.remaining, 50);
+  assert.deepEqual({...a, time: end}, b);
+  const within = [{sampled_at: start, used: 9800, resets_at: start + 5 * 3600}];
+  const result = Q.projectHistory(within, 5 * 3600, true, start, hours, null, days);
+  assert.deepEqual(result.periods, []);
+  assert.deepEqual(result.segments, [within]);
+  assert.equal(Q.stateFor(2, within[0].resets_at, 5 * 3600, start, hours, days), 'healthy');
+  assert.equal(Q.stateFor(0, within[0].resets_at, 5 * 3600, start, hours, days), 'empty');
+}));
+
+test('make-up workdays use the first configured weekday and respect partial hours and breaks', () => inZone('Asia/Shanghai', () => {
+  const days = {'2027-02-14': false};
+  const hours = [[], [9, 10, 13], [9], [], [], [], []];
+  const reset = at('2027-02-14T14:00:00+08:00'), now = at('2027-02-14T12:00:00+08:00');
+  near(Q.baselineRemainingPercent(reset, 4.5 * 3600, now, hours), 0);
+  near(Q.baselineRemainingPercent(reset, 4.5 * 3600, now, hours, days), 40);
+  const [day] = Q.calendarDays(now, reset, days);
+  assert.equal(day.isWeekend, true);
+  assert.equal(day.isOffDay, false);
+  near(Q.baselineRemainingPercent(reset, 5 * 3600, now, Q.normalizeWorkingHours([]), days), 0);
+}));

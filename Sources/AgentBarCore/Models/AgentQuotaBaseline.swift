@@ -32,7 +32,8 @@ public struct AgentQuotaBaseline: Sendable {
               let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor {
             let next = min(day.end, resetsAt)
             if let weekday = AgentQuotaWorkingHours.Weekday(calendarWeekday: calendar.component(.weekday, from: cursor)) {
-                for range in workingHours.hourRanges(on: weekday) {
+                let override = workingHours.dayOverride(on: cursor, calendar: calendar)
+                for range in workingHours.hourRanges(on: weekday, override: override) {
                     guard let start = calendar.date(
                         bySettingHour: range.lowerBound, minute: 0, second: 0, of: day.start
                     ), let end = range.upperBound == 24 ? day.end : calendar.date(

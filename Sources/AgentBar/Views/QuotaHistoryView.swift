@@ -6,25 +6,24 @@ import AgentBarCore
 
 struct QuotaHistorySidebarView: View {
     @Bindable var viewModel: QuotaHistoryViewModel
-    @State private var accountToDelete: QuotaHistoryAccount?
 
     var body: some View {
         accountSidebar
         .confirmationDialog(
-            "Delete account history?",
+            "Delete all history for this account?",
             isPresented: Binding(
-                get: { accountToDelete != nil },
-                set: { if !$0 { accountToDelete = nil } }
+                get: { viewModel.pendingDeletion != nil },
+                set: { if !$0 { viewModel.pendingDeletion = nil } }
             ),
             titleVisibility: .visible,
-            presenting: accountToDelete
-        ) { account in
+            presenting: viewModel.pendingDeletion
+        ) { preview in
             Button("Delete History", role: .destructive) {
-                Task { await viewModel.deleteHistory(for: account) }
+                Task { await viewModel.deleteHistory(for: preview.account) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { account in
-            Text("Delete all quota history for \(account.displayLabel)? This cannot be undone. The account will remain signed in. If it is still configured, future refreshes will start recording new history.")
+        } message: { preview in
+            Text(preview.message)
         }
         .alert("Unable to Delete History", isPresented: Binding(
             get: { viewModel.deletionError != nil },
@@ -47,7 +46,7 @@ struct QuotaHistorySidebarView: View {
                                 .tag(account.accountKey)
                                 .contextMenu {
                                     Button("Delete Account History...", role: .destructive) {
-                                        accountToDelete = account
+                                        Task { await viewModel.prepareDeletion(for: account) }
                                     }
                                     .disabled(viewModel.isDeleting)
                                 }
@@ -62,7 +61,9 @@ struct QuotaHistorySidebarView: View {
                 Text("Recorded while AgentBar is running")
                 Spacer(minLength: 4)
                 Button {
-                    accountToDelete = viewModel.selectedAccount
+                    if let account = viewModel.selectedAccount {
+                        Task { await viewModel.prepareDeletion(for: account) }
+                    }
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -88,16 +89,17 @@ struct QuotaHistorySidebarView: View {
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
 
-            Text(account.displayLabel)
+            Text(viewModel.accountLabel(for: account))
                 .font(.body)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             if !viewModel.isConfigured(account) {
-                Image(systemName: "minus.circle")
+                Image(systemName: "pause.circle")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Removed account")
+                    .help("Sampling stopped")
+                    .accessibilityLabel("Sampling stopped")
             }
         }
     }
@@ -196,7 +198,7 @@ struct QuotaHistoryDetailView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
-                        Text(account.displayLabel)
+                        Text(viewModel.accountLabel(for: account))
                             .font(.title3.weight(.bold))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -214,7 +216,7 @@ struct QuotaHistoryDetailView: View {
                         }
                     }
 
-                    Text(viewModel.isConfigured(account) ? account.provider.title : "Removed account - history retained")
+                    Text(viewModel.isConfigured(account) ? account.provider.title : "Sampling stopped · History retained")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

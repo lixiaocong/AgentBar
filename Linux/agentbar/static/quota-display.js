@@ -20,7 +20,7 @@
     return defaultWorkingHours;
   }
 
-  function calendarDays(start, end) {
+  function calendarDays(start, end, holidays = {}) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
     const days = [];
     let cursor = new Date(start * 1000);
@@ -30,8 +30,9 @@
       // 使用下一个本地日期，夏令时切换日可能是 23 或 25 小时。
       const next = new Date(year, month, day + 1);
       const weekdayIndex = (cursor.getDay() + 6) % 7;
+      const date = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       days.push({start: cursor.getTime() / 1000, end: next.getTime() / 1000,
-        date: `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+        date, holiday: holidays[date], isOffDay: holidays[date] ?? (weekdayIndex >= 5),
         label: `${month + 1}/${day}`, weekday: weekdays[weekdayIndex],
         weekdayIndex, isWeekend: weekdayIndex >= 5});
       cursor = next;
@@ -61,7 +62,7 @@
     return null;
   }
 
-  function quotaBaseline(reset, duration, workingHours = defaultWorkingHours) {
+  function quotaBaseline(reset, duration, workingHours = defaultWorkingHours, holidays = {}) {
     if (!Number.isFinite(reset) || !Number.isFinite(duration) || duration <= 0) return null;
     const weeklyRanges = workingHours.map(hours => {
       const ranges = [];
@@ -75,11 +76,15 @@
     const start = reset - duration;
     const intervals = [];
     if (weeklyRanges.some(ranges => ranges.length)) {
-      for (const day of calendarDays(start, reset)) {
+      const makeupRanges = weeklyRanges.slice(0, 5).find(ranges => ranges.length);
+      for (const day of calendarDays(start, reset, holidays)) {
+        // 假期从整个周期和剩余时间同时剔除，普通周末仍按用户排班。
+        if (day.holiday === true) continue;
         const date = new Date(day.start * 1000);
         const atHour = hour => hour === 24 ? day.end :
           new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour).getTime() / 1000;
-        for (const [from, to] of weeklyRanges[day.weekdayIndex]) {
+        const ranges = day.holiday === false && makeupRanges ? makeupRanges : weeklyRanges[day.weekdayIndex];
+        for (const [from, to] of ranges) {
           const lower = Math.max(start, atHour(from));
           const upper = Math.min(reset, atHour(to));
           if (upper > lower) intervals.push([lower, upper]);
@@ -119,13 +124,13 @@
     return {hasWorkingTime: total > 0, remainingAt: time => percent(remainingTime(time)), pointAt, points};
   }
 
-  function baselineRemainingPercent(reset, duration, now = Date.now() / 1000, workingHours = defaultWorkingHours) {
+  function baselineRemainingPercent(reset, duration, now = Date.now() / 1000, workingHours = defaultWorkingHours, holidays = {}) {
     if (reset == null || reset <= now) return null;
-    return quotaBaseline(reset, duration, workingHours)?.remainingAt(now) ?? null;
+    return quotaBaseline(reset, duration, workingHours, holidays)?.remainingAt(now) ?? null;
   }
 
-  function stateFor(remaining, reset = null, duration = null, now = Date.now() / 1000, workingHours = defaultWorkingHours) {
-    const baseline = reset > now ? quotaBaseline(reset, duration, workingHours) : null;
+  function stateFor(remaining, reset = null, duration = null, now = Date.now() / 1000, workingHours = defaultWorkingHours, holidays = {}) {
+    const baseline = reset > now ? quotaBaseline(reset, duration, workingHours, holidays) : null;
     if (baseline) {
       const value = clamp(remaining);
       if (value <= 0) return 'empty';
@@ -144,12 +149,12 @@
     return 'empty';
   }
 
-  function metricState(metric, now = Date.now() / 1000, workingHours = defaultWorkingHours) {
+  function metricState(metric, now = Date.now() / 1000, workingHours = defaultWorkingHours, holidays = {}) {
     if (metric.isUnlimited) return 'healthy';
-    return stateFor(100 - metric.usedPercent, metric.resetsAt, windowDuration(metric.id, metric.title), now, workingHours);
+    return stateFor(100 - metric.usedPercent, metric.resetsAt, windowDuration(metric.id, metric.title), now, workingHours, holidays);
   }
 
-  function projectHistory(rows, duration, isCurrent, now, workingHours, rangeStart = null) {
+  function projectHistory(rows, duration, isCurrent, now, workingHours, rangeStart = null, holidays = {}) {
     const latest = rows[rows.length - 1];
     const observedEnd = latest?.sampled_at ?? now;
     const nextReset = isCurrent && latest && !latest.unlimited && Number.isFinite(latest.used) &&
@@ -166,7 +171,7 @@
       const reset = run[run.length - 1].resets_at;
       const to = Math.min(reset, periodEnd, end);
       if (to > from) {
-        const baseline = quotaBaseline(reset, duration, workingHours);
+        const baseline = quotaBaseline(reset, duration, workingHours, holidays);
         if (baseline?.hasWorkingTime) periods.push(baseline.points(from, to));
       }
       run = [];

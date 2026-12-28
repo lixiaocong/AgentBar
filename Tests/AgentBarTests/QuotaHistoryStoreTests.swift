@@ -21,10 +21,57 @@ func quotaHistoryDeletesOnlySelectedAccountAndCanRecordAgain() async throws {
     #expect(try await fixture.store.windows(for: key).isEmpty)
     #expect(try await fixture.store.samples(for: oldWindow.id, startingAt: nil).isEmpty)
     #expect(try await fixture.store.stats().sampleCount == 1)
+    let emptyCounts = try await fixture.store.accountCounts(for: key)
+    #expect(emptyCounts.sampleCount == 0)
+    #expect(emptyCounts.windowCount == 0)
     try await fixture.store.deleteAccountHistory(accountKey: key)
     _ = try await fixture.store.record(account: first, snapshot: snapshot, sampledAt: date)
     #expect(try await fixture.store.accounts().count == 2)
     #expect(try await fixture.store.stats().sampleCount == 2)
+}
+
+@Test
+@MainActor
+func quotaHistoryDeletionPreviewUsesAllDatesAndKeepsTheOriginalTarget() async throws {
+    let fixture = try HistoryStoreFixture(name: #function)
+    defer { fixture.cleanup() }
+    let suite = "AgentBarHistoryTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let manager = QuotaHistoryManager(store: fixture.store, userDefaults: defaults)
+    let model = AppModel(userDefaults: defaults, historyRecorder: manager, startImmediately: false)
+    let viewModel = QuotaHistoryViewModel(model: model, manager: manager)
+    let first = fixture.account(provider: .codex, name: "one")
+    let second = fixture.account(provider: .codex, name: "two")
+    let oldDate = Date().addingTimeInterval(-7 * 86400)
+    let snapshot = historySnapshot(provider: .codex, metrics: [
+        historyMetric(id: "window-300", usedPercent: 15),
+        historyMetric(id: "window-10080", usedPercent: 20),
+    ], updatedAt: oldDate)
+    for account in [first, second] {
+        _ = try await fixture.store.record(account: account, snapshot: snapshot)
+    }
+    _ = try await fixture.store.record(
+        account: first, snapshot: historySnapshot(provider: .codex, usedPercent: 25, updatedAt: Date())
+    )
+    viewModel.range = .hour
+    viewModel.selectedAccountKey = QuotaHistoryIdentity.accountKey(for: first)
+    await viewModel.load()
+    let selected = try #require(viewModel.selectedAccount)
+    let counts = try await fixture.store.accountCounts(for: selected.accountKey)
+    #expect(counts.sampleCount == 3)
+    #expect(counts.windowCount == 3)
+    await viewModel.prepareDeletion(for: selected)
+    let preview = try #require(viewModel.pendingDeletion)
+    #expect(preview.message.contains(String(selected.accountKey.prefix(6))))
+    #expect(preview.message.contains("3 samples"))
+    #expect(preview.message.contains("3 quota windows"))
+    #expect(try await fixture.store.stats().sampleCount == 5)
+    viewModel.selectedAccountKey = QuotaHistoryIdentity.accountKey(for: second)
+    viewModel.pendingDeletion = nil
+    await viewModel.deleteHistory(for: preview.account)
+    #expect(viewModel.accounts.map(\.accountKey) == [QuotaHistoryIdentity.accountKey(for: second)])
+    #expect(manager.stats.sampleCount == 2)
 }
 
 @Test

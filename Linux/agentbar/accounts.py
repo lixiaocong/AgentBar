@@ -80,7 +80,7 @@ class AccountStore:
             if expected_key is not None:
                 target = self._accounts.get(expected_key)
                 if not target or not target.enabled or target.provider != account.provider:
-                    raise LoginError("该账户已移除，请从添加账户重新登录。")
+                    raise LoginError("该账户已停止采样，请在「添加账户」中恢复采样或重新登录。")
                 if account.provider in ("zai", "junie"):
                     if key in self._accounts and key != expected_key:
                         raise LoginError("该令牌已用于其他账户，请选择原账户。")

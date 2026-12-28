@@ -64,8 +64,13 @@ class Collector:
                 row["spaceLabel"] = codex_space_label(row["plan"], row.get("space"))
         return rows
 
+    def delete_account_history(self, key):
+        # 等待正在采样的请求完成写入，保留账户的启用状态和下次采样时间。
+        with self.refresh_lock:
+            return self.history.delete_account_history(key)
+
     def sign_in(self, account, expected_key=None):
-        # 登录、移除和采样串行，避免旧请求覆盖新凭据或在移除后写入历史。
+        # 登录、停止采样和采样串行，避免旧请求覆盖新凭据或在停止后写入历史。
         with self.refresh_lock:
             account = self.store.sign_in(account, expected_key)
             self._account_changed(account)

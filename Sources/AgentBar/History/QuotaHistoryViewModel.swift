@@ -30,6 +30,50 @@ final class QuotaHistoryViewModel {
     var errorMessage: String?
     var deletionError: String?
     private(set) var isDeleting = false
+    var pendingDeletion: DeletionPreview?
+
+    struct DeletionPreview {
+        let account: QuotaHistoryAccount
+        let message: String
+    }
+
+    func accountLabel(for account: QuotaHistoryAccount) -> String {
+        let duplicate = accounts.contains {
+            $0.provider == account.provider && $0.displayLabel == account.displayLabel && $0.accountKey != account.accountKey
+        }
+        return duplicate ? "\(account.displayLabel) · \(account.accountKey.prefix(6))" : account.displayLabel
+    }
+
+    func prepareDeletion(for account: QuotaHistoryAccount) async {
+        guard !isDeleting, pendingDeletion == nil else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        deletionError = nil
+        do {
+            let counts = try await manager.store.accountCounts(for: account.accountKey)
+            guard counts.sampleCount > 0 else {
+                await load()
+                return
+            }
+            let samples = counts.sampleCount == 1 ? "1 sample" : "\(counts.sampleCount.formatted()) samples"
+            let windows = counts.windowCount == 1 ? "1 quota window" : "\(counts.windowCount.formatted()) quota windows"
+            let workspace = model.accountStatuses(for: account.provider).first {
+                QuotaHistoryIdentity.accountKey(for: $0.account) == account.accountKey
+            }?.snapshot?.spaceLabel
+            let plan = workspace ?? account.provider.displayPlanLabel(account.planType)
+            let labels = [account.provider.title, accountLabel(for: account), plan].compactMap { $0 }
+            let next = isConfigured(account) && manager.isEnabled
+                ? " Recording will start again on the next successful refresh." : ""
+            pendingDeletion = DeletionPreview(
+                account: account,
+                message: labels.joined(separator: " · ") + "\n\n" +
+                    "All \(samples) in \(windows) will be deleted, regardless of the selected date range. " +
+                    "This cannot be undone. Your sign-in is preserved.\(next)"
+            )
+        } catch {
+            deletionError = error.localizedDescription
+        }
+    }
 
     func deleteHistory(for account: QuotaHistoryAccount) async {
         guard !isDeleting else { return }
@@ -113,6 +157,10 @@ final class QuotaHistoryViewModel {
             guard generation == loadGeneration, !Task.isCancelled, selection == query else { return }
             windows = loadedWindows
             seriesByWindowID = loadedSeries
+            let earliest = loadedWindows.compactMap { window in
+                loadedSeries[window.id]?.samples.first?.sampledAt.addingTimeInterval(-(window.windowDuration ?? 0))
+            }.min()
+            model.holidays.refresh(from: earliest, now: now)
             loadedRange = selection.range
             referenceDate = now
             errorMessage = nil

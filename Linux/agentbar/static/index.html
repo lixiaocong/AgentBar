@@ -47,12 +47,47 @@
       </div>
       <section id="overview" aria-label="账户用量"><div class="section-heading"><h2>Agent 账户 <span id="account-badge" class="count-badge">0</span></h2><span class="hint">剩余配额 · 服务器实时查询</span></div><div id="account-grid" class="account-grid"></div></section>
       <section id="history" hidden aria-label="用量历史">
-        <div class="history-toolbar"><label for="history-account">账户 <select id="history-account"></select></label><div id="ranges" class="segmented" role="group" aria-label="历史时间范围"><button data-range="hour">1h</button><button data-range="halfDay">12h</button><button data-range="day" class="active">1d</button><button data-range="week">7d</button><button data-range="month">30d</button><button data-range="all">全部</button></div></div>
-        <p class="hint history-note">深色曲线是剩余配额，灰色虚线是工作时段基准，深色竖虚线是已确认的重置。</p>
+        <div id="history-controls" class="history-toolbar" hidden>
+          <div class="history-selection">
+            <div id="history-picker">
+              <div id="history-current" class="history-identity"></div>
+              <button id="history-account" aria-label="切换历史账户" aria-describedby="history-current" aria-haspopup="listbox" aria-controls="history-options" aria-expanded="false" hidden>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m4 6 4 4 4-4"/>
+                </svg>
+              </button>
+              <div id="history-options" role="listbox" aria-label="选择历史账户" hidden></div>
+            </div>
+            <button id="delete-history" disabled title="删除所选账户的全部历史" aria-label="删除所选账户的全部历史" aria-haspopup="dialog">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/>
+              </svg>
+            </button>
+          </div>
+          <div id="ranges" class="segmented" role="group" aria-label="历史时间范围">
+            <button data-range="hour" aria-pressed="false">1h</button>
+            <button data-range="halfDay" aria-pressed="false">12h</button>
+            <button data-range="day" aria-pressed="true">1d</button>
+            <button data-range="week" aria-pressed="false">7d</button>
+            <button data-range="month" aria-pressed="false">30d</button>
+            <button data-range="all" aria-pressed="false">全部</button>
+          </div>
+        </div>
         <div id="history-charts"></div>
       </section>
     </main>
   </div>
+  <dialog id="delete-history-dialog" aria-labelledby="delete-history-title" aria-describedby="delete-history-target delete-history-counts delete-history-note">
+    <h2 id="delete-history-title">删除该账户的全部历史？</h2>
+    <div id="delete-history-target" class="history-identity"></div>
+    <p id="delete-history-counts" role="status"></p>
+    <p id="delete-history-note" class="muted"></p>
+    <p id="delete-history-error" class="error" role="alert"></p>
+    <div class="dialog-actions">
+      <button id="cancel-delete-history" class="secondary" autofocus>取消</button>
+      <button id="confirm-delete-history" class="primary" disabled>删除历史</button>
+    </div>
+  </dialog>
   <dialog id="account-dialog" aria-labelledby="dialog-title">
     <div class="dialog-header"><h2 id="dialog-title">添加账户</h2><button id="close-dialog" class="icon-button" aria-label="关闭">×</button></div>
     <section id="account-picker">
@@ -91,8 +126,22 @@
         <button type="button" id="working-hours-clear" class="secondary">清空</button>
       </div>
       <div class="working-hours-scroll"><table id="working-hours-grid" aria-label="每周工作时段"></table></div>
+      <div class="holiday-settings">
+        <label><input type="checkbox" id="exclude-holidays">排除法定节假日</label>
+        <button type="button" id="holiday-country" class="secondary" title="选择节假日地区" aria-haspopup="dialog" hidden></button>
+        <label id="makeup-setting" title="沿用周一至周五中第一个有排班的工作日时段" hidden><input type="checkbox" id="include-makeup">计入调休补班</label>
+      </div>
+      <p id="holiday-status" class="muted" role="status"></p>
       <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" value="save">保存</button></div>
     </form>
+  </dialog>
+  <dialog id="holiday-picker" aria-labelledby="holiday-title">
+    <div class="dialog-header">
+      <h2 id="holiday-title">节假日地区</h2>
+      <button type="button" class="icon-button" id="close-holiday-picker" aria-label="关闭">×</button>
+    </div>
+    <input type="search" id="holiday-search" aria-label="搜索国家或地区" placeholder="搜索国家、地区或代码" autocomplete="off" autofocus>
+    <div id="holiday-countries"></div>
   </dialog>
 </body>
 </html>

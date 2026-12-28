@@ -101,6 +101,8 @@ struct SettingsView: View {
                     LabeledContent("Time zone", value: TimeZone.autoupdatingCurrent.identifier)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Divider()
+                    HolidaySettingsView(holidays: model.holidays)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(4)
@@ -319,9 +321,10 @@ struct SettingsView: View {
                     .disabled(model.isCodexReconnectInProgress(status.account))
                 }
 
-                Button("Remove") {
+                Button("Stop Sampling") {
                     model.removeConfiguredAccount(status.account)
                 }
+                .help("Hide this account and stop refreshing its quota. Keep its sign-in and history.")
             }
             .font(.caption)
         }
@@ -421,7 +424,7 @@ private struct QuotaHistoryCleanupSheet: View {
             Text("Clear Quota History")
                 .font(.title3.weight(.semibold))
 
-            Text("History is kept permanently until you remove it here.")
+            Text("To delete a single account’s records, select it in History and click the trash button.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -662,4 +665,86 @@ private struct AddZAICodingPlanCredentialSheet: View {
         }
     }
 
+}
+
+private struct HolidaySettingsView: View {
+    @Bindable var holidays: HolidayCalendar
+    @State private var showCountries = false
+    @State private var query = ""
+
+    var body: some View {
+        HStack {
+            Toggle("Exclude public holidays", isOn: $holidays.settings.enabled)
+            Spacer()
+            if holidays.settings.enabled {
+                Button {
+                    query = ""
+                    showCountries = true
+                } label: {
+                    HStack {
+                        Text(regionName(holidays.settings.country)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption)
+                    }
+                }
+                .accessibilityLabel("Holiday region, \(regionName(holidays.settings.country))")
+                .popover(isPresented: $showCountries) {
+                    countryPicker
+                }
+            }
+        }
+        if holidays.settings.enabled {
+            if holidays.settings.country == "CN" {
+                Toggle("Include make-up workdays", isOn: $holidays.settings.makeup)
+                    .help("Use the first scheduled weekday’s hours, starting with Monday.")
+            }
+            if let status = holidays.status {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func regionName(_ code: String) -> String {
+        Locale.current.localizedString(forRegionCode: code) ?? holidays.countries[code] ?? code
+    }
+
+    private var matchingCountries: [String] {
+        let selected = holidays.settings.country
+        let codes = Set(holidays.countries.keys).union([selected])
+        return codes.filter { code in
+            query.isEmpty || [code, regionName(code), holidays.countries[code] ?? ""].contains {
+                $0.localizedCaseInsensitiveContains(query)
+            }
+        }.sorted { a, b in
+            let order = [selected, "CN", "US"]
+            let left = order.firstIndex(of: a) ?? order.count
+            let right = order.firstIndex(of: b) ?? order.count
+            return left == right ? regionName(a).localizedStandardCompare(regionName(b)) == .orderedAscending : left < right
+        }
+    }
+
+    private var countryPicker: some View {
+        VStack(spacing: 8) {
+            TextField("Search country, region or code", text: $query)
+                .textFieldStyle(.roundedBorder)
+            List(matchingCountries, id: \.self) { code in
+                Button {
+                    holidays.settings.country = code
+                    showCountries = false
+                } label: {
+                    HStack {
+                        Text(regionName(code))
+                        Spacer()
+                        if code == holidays.settings.country { Image(systemName: "checkmark") }
+                        Text(code).foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.plain)
+        }
+        .padding(12)
+        .frame(width: 300, height: 340)
+        .task { await holidays.loadCountries() }
+    }
 }

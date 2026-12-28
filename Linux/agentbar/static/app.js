@@ -17,7 +17,7 @@ let currentState = null;
 let view = 'overview';
 let range = 'day';
 let authenticated = false;
-let updating = false;
+let stateRequest = null;
 let historyRequest = 0;
 let historyData = null;
 let historyHover = null;
@@ -40,11 +40,16 @@ async function api(path, body) {
 
 function showLogin() {
   authenticated = false;
+  closeHistoryPicker();
+  stateRequest = null;
+  historyRequest++;
   historyHover = null;
   $('dashboard').hidden = true;
   $('login').hidden = false;
   if ($('account-dialog').open) $('account-dialog').close();
+  if ($('holiday-picker').open) $('holiday-picker').close();
   if ($('working-hours-dialog').open) $('working-hours-dialog').close();
+  if ($('delete-history-dialog').open) $('delete-history-dialog').close();
 }
 
 function notice(message) {
@@ -54,14 +59,14 @@ function notice(message) {
 
 function quotaBar(metric, now) {
   const remaining = metric.isUnlimited ? 100 : Math.max(0, 100 - metric.usedPercent);
-  const baseline = metric.isUnlimited ? null : Q.baselineRemainingPercent(metric.resetsAt, Q.windowDuration(metric.id, metric.title), now, workingHours);
+  const baseline = metric.isUnlimited ? null : Q.baselineRemainingPercent(metric.resetsAt, Q.windowDuration(metric.id, metric.title), now, workingHours, holidayDays);
   return `<div class="progress" role="meter" aria-label="${escapeHTML(metric.title)}剩余配额" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${remaining}" aria-valuetext="${metric.isUnlimited ? 'Unlimited' : `${remaining.toFixed(1)}% left`}">
     <div class="progress-track"><div class="progress-fill" data-width="${remaining}"></div></div>
     ${baseline == null ? '' : `<span class="quota-baseline" data-baseline="${baseline}" title="基准 ${baseline.toFixed(1)}% · 按剩余工作时段计算"></span>`}</div>`;
 }
 
 function metricState(metric, now) {
-  return Q.metricState(metric, now, workingHours);
+  return Q.metricState(metric, now, workingHours, holidayDays);
 }
 
 function renderMetric(metric, now) {
@@ -90,7 +95,7 @@ function renderAccount(account, now) {
   const state = account.error ? 'empty' : highlight ? metricState(highlight, now) : 'neutral';
   const badges = Q.accountBadges(account.provider, snap?.planType, snap?.spaceLabel || account.space);
   if (!badges.length && !snap?.metrics.length) badges.push(snap ? 'Ready' : account.needsLogin ? '待登录' : account.error ? 'Error' : 'Loading');
-  return `<article class="account-card quota-scope" data-provider="${account.provider}" data-state="${state}"><div class="card-header" title="${snap ? `更新于 ${escapeHTML(date(snap.updatedAt))}` : '尚无成功采样'}"><div class="card-identity"><div class="account-badges">${badges.map(badge => `<span class="plan-pill">${escapeHTML(badge)}</span>`).join('')}</div><h3 class="account-label" title="${escapeHTML(snap?.accountLabel || account.label)}">${escapeHTML(snap?.accountLabel || account.label)}</h3></div><button class="remove-account" data-key="${account.key}" aria-label="移除 ${escapeHTML(account.label)}">移除</button></div>
+  return `<article class="account-card quota-scope" data-provider="${account.provider}" data-state="${state}"><div class="card-header" title="${snap ? `更新于 ${escapeHTML(date(snap.updatedAt))}` : '尚无成功采样'}"><div class="card-identity"><div class="account-badges">${badges.map(badge => `<span class="plan-pill">${escapeHTML(badge)}</span>`).join('')}</div><h3 class="account-label" title="${escapeHTML(snap?.accountLabel || account.label)}">${escapeHTML(snap?.accountLabel || account.label)}</h3></div><button class="stop-sampling" data-key="${account.key}" aria-label="停止采样 ${escapeHTML(account.label)}" title="从概览中隐藏，保留登录凭据和历史记录">停止采样</button></div>
     ${account.error ? `<p class="card-error error">${escapeHTML(account.error)}${snap ? ' 当前展示上次成功的结果。' : ''}</p>` : ''}
     ${account.needsLogin ? `<button class="secondary reauthorize" data-key="${account.key}">${usesToken(account.provider) ? '更新令牌' : '浏览器登录'}</button>` : ''}
     ${account.historyError ? `<p class="card-error error">${escapeHTML(account.historyError)}</p>` : ''}
@@ -141,19 +146,24 @@ function renderAccounts(accounts) {
 }
 
 async function update() {
-  if (updating) return;
-  updating = true;
+  const request = api('/api/state');
+  stateRequest = request;
   try {
-    const state = await api('/api/state');
+    const state = await request;
+    if (request !== stateRequest) return;
     authenticated = true;
     $('login').hidden = true;
     $('dashboard').hidden = false;
     renderState(state);
+    refreshHolidays();
     if (view === 'history') await loadHistoryAccounts();
   } catch (error) {
+    if (request !== stateRequest) return;
     if (authenticated) notice('连接失败，页面暂时保留上次结果。' + error.message);
     else if ($('login').hidden) showLogin();
-  } finally { updating = false; }
+  } finally {
+    if (request === stateRequest) stateRequest = null;
+  }
 }
 
 const accountDialog = $('account-dialog');
@@ -336,6 +346,7 @@ accountDialog.addEventListener('close', cancelLogin);
 
 function setView(next) {
   view = next;
+  closeHistoryPicker();
   if (next !== 'history') historyHover = null;
   $('overview').hidden = next !== 'overview';
   $('history').hidden = next !== 'history';
@@ -346,27 +357,166 @@ function setView(next) {
   if (next === 'history') loadHistoryAccounts().catch(error => notice(error.message));
 }
 
+const historyPicker = $('history-picker');
+const historySwitch = $('history-account');
+const historyOptions = $('history-options');
+let historyAccounts = [];
+let historyAccount = null;
+
+function historyIdentity(account) {
+  const {provider, label, detail, status} = account;
+  return `<span class="provider-icon">${providerIcon(provider)}</span>
+    <span class="history-name">
+      <strong>${escapeHTML(label)}</strong>
+      <span class="history-details"><span>${escapeHTML(detail)}</span>${status ? `<span class="history-status">${status}</span>` : ''}</span>
+    </span>`;
+}
+
+function closeHistoryPicker() {
+  historySwitch.setAttribute('aria-expanded', 'false');
+  historyOptions.hidden = true;
+}
+
+function openHistoryPicker() {
+  if (historyAccounts.length < 2) return;
+  historyOptions.innerHTML = historyAccounts.map(account =>
+    `<button class="history-identity" role="option" tabindex="-1" aria-selected="${account.key === historyAccount.key}" data-key="${escapeHTML(account.key)}">
+      ${historyIdentity(account)}
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m3 8 3.2 3.2L13 4.5"/>
+      </svg>
+    </button>`).join('');
+  historyOptions.hidden = false;
+  historySwitch.setAttribute('aria-expanded', 'true');
+  historyOptions.querySelector('[aria-selected="true"]').focus();
+}
+
+function selectHistoryAccount(account) {
+  if (account?.key !== historyAccount?.key) {
+    historyHover = historyData = null;
+    $('history-charts').replaceChildren();
+    closeHistoryPicker();
+  }
+  if (account?.description !== historyAccount?.description) {
+    $('history-current').innerHTML = account ? historyIdentity(account) : '';
+    $('history-current').title = account?.description || '';
+  }
+  historyAccount = account;
+  $('history-controls').hidden = !account;
+  $('delete-history').disabled = !account;
+  historySwitch.hidden = historyAccounts.length < 2;
+  if (historySwitch.hidden) closeHistoryPicker();
+}
+
+historySwitch.addEventListener('click', () => historyOptions.hidden ? openHistoryPicker() : closeHistoryPicker());
+historyOptions.addEventListener('click', event => {
+  const key = event.target.closest('[role="option"]')?.dataset.key;
+  const account = historyAccounts.find(item => item.key === key);
+  closeHistoryPicker();
+  historySwitch.focus();
+  if (!account || account.key === historyAccount.key) return;
+  selectHistoryAccount(account);
+  loadHistory().catch(error => notice(error.message));
+});
+historyPicker.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !historyOptions.hidden) {
+    closeHistoryPicker();
+    historySwitch.focus();
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  if (historyOptions.hidden) return openHistoryPicker();
+  const items = Array.from(historyOptions.children);
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+    (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[next].focus();
+});
+document.addEventListener('pointerdown', event => {
+  if (!historyOptions.hidden && !historyPicker.contains(event.target)) closeHistoryPicker();
+});
+historyPicker.addEventListener('focusout', event => {
+  if (event.relatedTarget && !historyPicker.contains(event.relatedTarget)) closeHistoryPicker();
+});
+
 async function loadHistoryAccounts() {
+  const requestId = ++historyRequest;
   const accounts = await api('/api/history/accounts');
-  const selected = $('history-account').value;
+  if (requestId !== historyRequest || view !== 'history') return;
   const active = new Map(currentState?.accounts.map(account => [account.key, account]) || []);
-  const labels = accounts.map(account =>
-    [names[account.provider], account.label, account.spaceLabel || account.space || account.plan].filter(Boolean).join(' · '));
-  $('history-account').innerHTML = accounts.map((account, index) => {
+  const details = accounts.map(account =>
+    [names[account.provider], account.spaceLabel || account.space || account.plan].filter(Boolean).join(' · '));
+  historyAccounts = accounts.map((account, index) => {
     const current = active.get(account.key);
-    const status = !current ? '（已停止采样）' : current.needsLogin ? '（待登录）' : '';
-    const label = labels[index];
-    const suffix = labels.indexOf(label) === labels.lastIndexOf(label) ? '' : ` · ${account.key.slice(0, 6)}`;
-    return `<option value="${account.key}" data-provider="${account.provider}">${escapeHTML(label)}${suffix}${status}</option>`;
-  }).join('');
-  if (accounts.some(account => account.key === selected)) $('history-account').value = selected;
+    const status = !current ? '已停止采样' : current.needsLogin ? '待登录' : '';
+    const duplicate = accounts.some((other, i) => i !== index && other.label === account.label && details[i] === details[index]);
+    const label = duplicate ? `${account.label} · ${account.key.slice(0, 6)}` : account.label;
+    const detail = details[index];
+    return {key: account.key, provider: account.provider, label, detail, status,
+      description: [label, detail, status].filter(Boolean).join(' · ')};
+  });
+  selectHistoryAccount(historyAccounts.find(item => item.key === historyAccount?.key) || historyAccounts[0]);
   if (!accounts.length) {
-    historyData = null;
-    $('history-charts').innerHTML = '<div class="empty-state"><h2>历史记录从首次成功采样开始</h2><p>添加账户后，服务器会持续记录用量变化。关闭浏览器不会中断采样。</p></div>';
+    $('history-charts').innerHTML = '<div class="empty-state"><h2>暂无用量历史</h2><p>下次成功采样后，新的记录会显示在这里。</p></div>';
     return;
   }
   await loadHistory();
 }
+
+const deleteDialog = $('delete-history-dialog');
+const confirmDelete = $('confirm-delete-history');
+const cancelDelete = $('cancel-delete-history');
+let deletionTarget = null;
+
+$('delete-history').addEventListener('click', async () => {
+  if (!historyAccount || deleteDialog.open) return;
+  // 确认操作始终绑定打开对话框时的账户。
+  const target = {key: historyAccount.key};
+  deletionTarget = target;
+  const active = currentState.accounts.find(account => account.key === target.key);
+  $('delete-history-target').innerHTML = historyIdentity(historyAccount);
+  $('delete-history-counts').textContent = '正在统计全部历史…';
+  $('delete-history-note').textContent = '登录凭据会保留。' + (active
+    ? '下次成功采样后将重新记录。' : '恢复采样后才会产生新记录。');
+  $('delete-history-error').textContent = '';
+  confirmDelete.disabled = true;
+  deleteDialog.showModal();
+  try {
+    const counts = await api(`/api/history/summary?account=${encodeURIComponent(target.key)}`);
+    if (target !== deletionTarget) return;
+    $('delete-history-counts').textContent = counts.sampleCount
+      ? `当前共 ${fmt.format(counts.windowCount)} 个配额窗口、${fmt.format(counts.sampleCount)} 条记录。将删除所有时间范围内的用量历史，无法撤销。`
+      : '该账户已没有历史记录。';
+    confirmDelete.disabled = !counts.sampleCount;
+  } catch (error) {
+    if (target !== deletionTarget) return;
+    $('delete-history-counts').textContent = '';
+    $('delete-history-error').textContent = error.message;
+  }
+});
+cancelDelete.addEventListener('click', () => deleteDialog.close());
+deleteDialog.addEventListener('cancel', event => { if (cancelDelete.disabled) event.preventDefault(); });
+deleteDialog.addEventListener('close', () => { deletionTarget = null; });
+confirmDelete.addEventListener('click', async () => {
+  if (!deletionTarget || confirmDelete.disabled) return;
+  confirmDelete.disabled = cancelDelete.disabled = true;
+  confirmDelete.textContent = '正在删除…';
+  $('delete-history-error').textContent = '';
+  try {
+    await api('/api/history/delete', deletionTarget);
+    deleteDialog.close();
+    historyRequest++;
+    selectHistoryAccount(null);
+    await update();
+  } catch (error) {
+    $('delete-history-error').textContent = error.message;
+    confirmDelete.disabled = false;
+  } finally {
+    cancelDelete.disabled = false;
+    confirmDelete.textContent = '删除历史';
+  }
+});
 
 const budgetBands = [
   ['surplus', '慢超过 3h', p => p.surplus, () => 100],
@@ -379,11 +529,11 @@ const budgetBands = [
 function historyChart(window, now, rangeStart, width) {
   const rows = window.samples;
   const {start, end, observedEnd, nextReset, periods, segments} = Q.projectHistory(
-    rows, window.duration, window.isCurrent, now, workingHours, rangeStart);
+    rows, window.duration, window.isCurrent, now, workingHours, rangeStart, holidayDays);
   const latest = rows[rows.length - 1];
   const remaining = latest && Number.isFinite(latest.used) ? 100 - latest.used / 100 : null;
   const color = latest?.unlimited ? 'healthy' : Q.stateFor(remaining, latest?.resets_at, window.duration,
-    window.isCurrent ? now : latest?.sampled_at, workingHours);
+    window.isCurrent ? now : latest?.sampled_at, workingHours, holidayDays);
   const heading = `<article class="chart-card"><div class="chart-heading"><div><h3>${escapeHTML(window.title)}</h3>
     ${window.isCurrent ? '' : '<span class="history-reset">已停止报告</span>'}
     ${nextReset == null ? '' : `<span class="history-reset" data-reset-at="${nextReset}" title="${escapeHTML(date(nextReset))}">${escapeHTML(Q.resetLabel(nextReset, nowSeconds()))}</span>`}</div>
@@ -400,7 +550,7 @@ function historyChart(window, now, rangeStart, width) {
   const bottom = multiDay ? 41 : 28;
   const x = t => left + Math.max(0, Math.min(1, (t - start) / span)) * (W - left - right);
   const y = used => top + Math.min(100, Math.max(0, used / 100)) / 100 * (H - top - bottom);
-  const days = Q.calendarDays(start, end);
+  const days = Q.calendarDays(start, end, holidayDays);
   const today = Q.calendarDays(now, now + 1)[0]?.date;
   const dayBands = days.map(day => {
     const dayWidth = x(day.end) - x(day.start);
@@ -408,7 +558,7 @@ function historyChart(window, now, rangeStart, width) {
     const label = dayWidth >= 100 ? `${day.label} ${day.weekday}${isToday ? ' · 今天' : ''}` :
       dayWidth >= 65 ? `${day.label} ${isToday ? '今天' : day.weekday}` :
       dayWidth >= 34 ? day.label : dayWidth >= 18 ? String(Number(day.date.slice(-2))) : '';
-    return `<g class="chart-day${isToday ? ' chart-day-today' : ''}" data-date="${day.date}" data-day-type="${day.isWeekend ? 'weekend' : 'weekday'}"><title>${day.date} ${day.weekday} · ${day.isWeekend ? '周末' : '工作日'}${isToday ? ' · 今天' : ''}</title>
+    return `<g class="chart-day${isToday ? ' chart-day-today' : ''}" data-date="${day.date}" data-day-type="${day.isOffDay ? 'weekend' : 'weekday'}"><title>${day.date} ${day.weekday} · ${day.holiday === true ? '节假日' : day.holiday === false ? '调休补班' : day.isWeekend ? '周末' : '工作日'}${isToday ? ' · 今天' : ''}</title>
       <rect class="chart-day-band" x="${x(day.start)}" y="6" width="${dayWidth}" height="${H - bottom - 6}"/>
       <rect class="chart-day-header" x="${x(day.start)}" y="6" width="${dayWidth}" height="24"/>
       ${label ? `<text class="chart-day-label" x="${x(day.start) + dayWidth / 2}" y="22" text-anchor="middle">${escapeHTML(label)}</text>` : ''}</g>`;
@@ -501,7 +651,7 @@ function bindHistoryHover(card, window) {
     tooltip.hidden = false;
     if (selected !== index) {
       const recordedAt = row.recorded_at ?? row.sampled_at;
-      tooltip.dataset.state = row.unlimited ? 'healthy' : Q.stateFor(remaining, row.resets_at, window.duration, row.sampled_at, workingHours);
+      tooltip.dataset.state = row.unlimited ? 'healthy' : Q.stateFor(remaining, row.resets_at, window.duration, row.sampled_at, workingHours, holidayDays);
       const value = row.unlimited ? 'Unlimited' : remaining == null ? '—' : `${Number(remaining.toFixed(2))}%`;
       tooltip.innerHTML = `<time datetime="${new Date(recordedAt * 1000).toISOString()}">${escapeHTML(date(recordedAt))}</time>
         <div class="chart-tooltip-value"><span>剩余配额</span><strong>${value}</strong></div>
@@ -575,12 +725,13 @@ function renderHistoryCharts(data) {
 }
 
 async function loadHistory() {
-  const account = $('history-account').value;
+  const account = historyAccount?.key;
   if (!account) return;
   const requestId = ++historyRequest;
   const data = await api(`/api/history?account=${encodeURIComponent(account)}&range=${range}`);
-  if (requestId !== historyRequest || view !== 'history' || $('history-account').value !== account) return;
+  if (requestId !== historyRequest || view !== 'history' || historyAccount?.key !== account) return;
   historyData = data;
+  refreshHolidays();
   renderHistoryCharts(data);
 }
 
@@ -607,6 +758,145 @@ $('login-form').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 $('add-account').addEventListener('click', openAccounts);
+
+const holidayKey = 'agentbar.holidays';
+let holidaySettings = {enabled: false, country: 'CN', makeup: true};
+try {
+  const saved = JSON.parse(localStorage.getItem(holidayKey));
+  if (/^[A-Z]{2}$/.test(saved?.country)) {
+    holidaySettings = {enabled: saved.enabled === true, country: saved.country, makeup: saved.makeup !== false};
+  }
+} catch (_) {}
+let holidayDays = {};
+const holidayYears = new Map();
+const holidayToggle = $('exclude-holidays');
+const holidayCountry = $('holiday-country');
+const holidayPicker = $('holiday-picker');
+const holidaySearch = $('holiday-search');
+const holidayList = $('holiday-countries');
+const makeup = $('include-makeup');
+let countries = {CN: 'China', US: 'United States'};
+const regions = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['zh-CN'], {type: 'region'}) : null;
+const regionName = code => code === 'CN' ? '中国大陆' : regions?.of(code) || countries[code] || code;
+let draftCountry = holidaySettings.country;
+
+function applyHolidays() {
+  holidayDays = {};
+  if (holidaySettings.enabled) {
+    // 后一年度的公告可以调整上一年 12 月。按公告顺序合并，避免网络返回顺序影响结果。
+    for (const year of [...holidayYears.keys()].sort()) {
+      Object.assign(holidayDays, holidayYears.get(year).days);
+    }
+    if (!holidaySettings.makeup) {
+      holidayDays = Object.fromEntries(Object.entries(holidayDays).filter(([, off]) => off));
+    }
+  }
+  if (currentState) renderAccounts(currentState.accounts);
+  if (view === 'history' && historyData) renderHistoryCharts(historyData);
+  updateHolidayForm();
+}
+
+function refreshHolidays() {
+  if (!holidaySettings.enabled || !authenticated) return;
+  const {country} = holidaySettings;
+  const now = nowSeconds();
+  const year = new Date(now * 1000).getFullYear();
+  let first = year - 1;
+  if (view === 'history' && historyData) {
+    for (const window of historyData.windows) {
+      const start = window.samples[0]?.sampled_at;
+      if (start != null) first = Math.min(first, new Date((start - (window.duration || 0)) * 1000).getFullYear());
+    }
+  }
+  for (let y = Math.max(1970, first); y <= year + 1; y++) {
+    const prior = holidayYears.get(y);
+    if (prior?.retryAt > now) continue;
+    const entry = {...prior, retryAt: Infinity};
+    holidayYears.set(y, entry);
+    api(`/api/holidays?country=${country}&year=${y}`).catch(() => ({stale: true})).then(result => {
+      if (holidayYears.get(y) !== entry) return;
+      entry.days = result.days ?? prior?.days ?? null;
+      entry.stale = result.stale;
+      entry.retryAt = nowSeconds() + (result.stale || !entry.days ? 3600 : 86400);
+      applyHolidays();
+    });
+  }
+}
+
+function updateHolidayForm() {
+  holidayCountry.hidden = !holidayToggle.checked;
+  holidayCountry.textContent = regionName(draftCountry);
+  $('makeup-setting').hidden = !holidayToggle.checked || draftCountry !== 'CN';
+  let status = '';
+  if (holidayToggle.checked && holidaySettings.enabled && draftCountry === holidaySettings.country) {
+    const year = new Date(nowSeconds() * 1000).getFullYear();
+    const entry = holidayYears.get(year);
+    if (entry?.retryAt === Infinity) status = '正在更新节假日日历…';
+    else if (!entry?.days) status = `${year} 年日历暂不可用，暂按每周排班计算。`;
+    else if (entry.stale) status = '暂时无法更新，正在使用已缓存的日历。';
+    else if (holidayYears.get(year + 1)?.days === null) status = `${year + 1} 年日历暂不可用，将自动重试。`;
+  }
+  $('holiday-status').textContent = status;
+}
+
+function resetHolidayForm() {
+  draftCountry = holidaySettings.country;
+  holidayToggle.checked = holidaySettings.enabled;
+  makeup.checked = holidaySettings.makeup;
+  updateHolidayForm();
+}
+
+function saveHolidayForm() {
+  if (draftCountry !== holidaySettings.country || !holidayToggle.checked) holidayYears.clear();
+  holidaySettings = {enabled: holidayToggle.checked, country: draftCountry, makeup: makeup.checked};
+  try { localStorage.setItem(holidayKey, JSON.stringify(holidaySettings)); } catch (_) {}
+  refreshHolidays();
+  applyHolidays();
+}
+
+function renderCountries() {
+  const query = holidaySearch.value.trim().toLowerCase();
+  const matches = Object.keys(countries).filter(code =>
+    [code, countries[code], regionName(code)].some(name => name.toLowerCase().includes(query)));
+  const rank = code => code === draftCountry ? 0 : ['CN', 'US'].includes(code) ? 1 : 2;
+  matches.sort((a, b) => rank(a) - rank(b) || regionName(a).localeCompare(regionName(b), 'zh-CN'));
+  holidayList.innerHTML = matches.map(code =>
+    `<button type="button" data-code="${code}" aria-pressed="${code === draftCountry}">${escapeHTML(regionName(code))}<span>${code}</span></button>`
+  ).join('') || '<p class="muted">未找到匹配的地区</p>';
+  holidayList.scrollTop = 0;
+}
+
+holidayToggle.addEventListener('change', updateHolidayForm);
+holidayCountry.addEventListener('click', async () => {
+  holidaySearch.value = '';
+  renderCountries();
+  holidayPicker.showModal();
+  try {
+    const result = await api('/api/holidays/countries');
+    countries = {...result.countries, [draftCountry]: result.countries[draftCountry] || regionName(draftCountry)};
+    renderCountries();
+  } catch (_) { /* 离线时仍可切换本地已有的地区。 */ }
+});
+holidaySearch.addEventListener('input', renderCountries);
+holidaySearch.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    holidayPicker.close();
+  }
+  if (event.key === 'Enter' && !event.isComposing && holidayList.children.length === 1) holidayList.querySelector('button')?.click();
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    holidayList.querySelector('button')?.focus();
+  }
+});
+holidayList.addEventListener('click', event => {
+  const code = event.target.closest('button')?.dataset.code;
+  if (!code) return;
+  draftCountry = code;
+  updateHolidayForm();
+  holidayPicker.close();
+});
+$('close-holiday-picker').addEventListener('click', () => holidayPicker.close());
 
 function bindWorkingHours() {
   const grid = $('working-hours-grid');
@@ -702,6 +992,7 @@ function bindWorkingHours() {
 
   $('working-hours-button').addEventListener('click', () => {
     renderDraft(workingHours);
+    resetHolidayForm();
     dialog.showModal();
   });
   $('working-hours-zone').textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -712,8 +1003,7 @@ function bindWorkingHours() {
     if (event.submitter?.value === 'save') {
       workingHours = draft;
       try { localStorage.setItem(workingHoursKey, JSON.stringify(workingHours)); } catch (_) {}
-      if (currentState) renderAccounts(currentState.accounts);
-      if (view === 'history' && historyData) renderHistoryCharts(historyData);
+      saveHolidayForm();
     }
     dialog.close();
   });
@@ -726,25 +1016,21 @@ $('account-grid').addEventListener('click', async event => {
     const account = currentState.accounts.find(row => row.key === login.dataset.key);
     return startLogin(account.provider, account);
   }
-  const remove = event.target.closest('.remove-account');
+  const stop = event.target.closest('.stop-sampling');
   if (event.target.closest('#empty-add')) return openAccounts();
-  if (!remove) return;
-  remove.disabled = true;
-  try { await api('/api/accounts', {key: remove.dataset.key, enabled: false}); await update(); }
-  catch (error) { notice(error.message); remove.disabled = false; }
+  if (!stop) return;
+  stop.disabled = true;
+  try { await api('/api/accounts', {key: stop.dataset.key, enabled: false}); await update(); }
+  catch (error) { notice(error.message); stop.disabled = false; }
 });
 $('nav-overview').addEventListener('click', () => setView('overview'));
 $('nav-history').addEventListener('click', () => setView('history'));
-$('history-account').addEventListener('change', () => {
-  historyHover = null;
-  loadHistory().catch(error => notice(error.message));
-});
 $('ranges').addEventListener('click', event => {
   const button = event.target.closest('[data-range]');
   if (!button) return;
   range = button.dataset.range;
   historyHover = null;
-  for (const item of $('ranges').children) item.classList.toggle('active', item === button);
+  for (const item of $('ranges').children) item.setAttribute('aria-pressed', String(item === button));
   loadHistory().catch(error => notice(error.message));
 });
 $('refresh').addEventListener('click', async () => {
@@ -758,7 +1044,7 @@ $('disconnect').addEventListener('click', async () => {
   catch (error) { notice(error.message); }
 });
 update();
-setInterval(() => { if (authenticated && !document.hidden) update(); }, 10000);
+setInterval(() => { if (authenticated && !document.hidden && !stateRequest) update(); }, 10000);
 document.addEventListener('visibilitychange', () => { if (authenticated && !document.hidden) update(); });
 setInterval(() => {
   if (authenticated && !document.hidden) document.querySelectorAll('[data-reset-at]').forEach(element => {

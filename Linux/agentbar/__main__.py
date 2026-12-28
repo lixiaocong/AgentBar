@@ -51,6 +51,8 @@ def main():
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     collector.start()
+    threading.Thread(target=server.holidays.refresh_cached, args=(collector.stop_event,),
+                     name="holiday-calendar", daemon=True).start()
     scheme = "https" if args.tls_cert else "http"
     print("AgentBar listening on %s://%s:%s" % (scheme, args.host, server.server_port), flush=True)
     print("Web access key file: %s" % key_path, flush=True)

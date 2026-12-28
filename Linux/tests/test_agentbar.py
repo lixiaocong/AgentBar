@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -524,6 +525,55 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.history.stats()["sampleCount"], count)
         self.assertEqual(collector.state()["accounts"], [])
 
+    def test_delete_stopped_workspace_history_preserves_login_and_other_workspace(self):
+        first, second = [self.store.sign_in(codex_credential(codex_tokens(space=name)))
+                         for name in ("one", "two")]
+        self.assertEqual(first.label, second.label)
+        class Client:
+            def load(self, account):
+                return quota(now=3000)
+        collector = Collector(self.store, self.history, client=Client())
+        for account in (first, second):
+            self.history.record(account.key, quota(now=1000))
+        collector.set_account(first.key, False)
+        saved = self.store.path.read_bytes()
+        other = self.history.query(second.key, now=2000)
+        self.assertEqual(collector.delete_account_history(first.key), dict(windowCount=1, sampleCount=1))
+        self.assertEqual(self.store.path.read_bytes(), saved)
+        self.assertFalse(self.store.is_active(first.key))
+        self.assertEqual(self.history.query(second.key, now=2000), other)
+        self.assertEqual([row["key"] for row in collector.history_accounts()], [second.key])
+        collector.set_account(first.key, True)
+        collector.collect_once()
+        rows = self.history.query(first.key, now=3100)["windows"][0]["samples"]
+        self.assertEqual([row["sampled_at"] for row in rows], [3000])
+        self.assertEqual(rows[0]["event"], "initial")
+
+    def test_delete_active_history_waits_for_collection_and_preserves_sampling(self):
+        account = self.enable()
+        started, release = threading.Event(), threading.Event()
+        class Client:
+            def load(self, credential):
+                started.set()
+                release.wait(3)
+                return quota(now=time.time())
+        collector = Collector(self.store, self.history, interval=10, client=Client())
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            collecting = pool.submit(collector.collect_once)
+            self.assertTrue(started.wait(3))
+            deleting = pool.submit(collector.delete_account_history, account.key)
+            self.assertFalse(deleting.done())
+            release.set()
+            collecting.result(timeout=3)
+            self.assertEqual(deleting.result(timeout=3), dict(windowCount=1, sampleCount=1))
+        self.assertTrue(self.store.is_active(account.key))
+        self.assertIsNotNone(collector.state()["accounts"][0]["snapshot"])
+        collector.collect_once()
+        self.assertEqual(self.history.stats()["sampleCount"], 0)
+        with patch("agentbar.collector.time.time", return_value=collector.next_due[account.key] + 1):
+            collector.collect_once()
+        self.assertEqual(self.history.stats()["sampleCount"], 1)
+
     def test_failure_isolation_and_history_write_failure_does_not_hide_live_snapshot(self):
         account = self.enable()
         class BrokenHistory:
@@ -610,6 +660,31 @@ class AccountTests(unittest.TestCase):
             request("/api/accounts", {"key": account["key"], "enabled": False}, headers).close()
             self.assertEqual(self.history.stats()["sampleCount"], 2)
             self.assertEqual(len(collector.state()["accounts"]), 1)
+            summary = "/api/history/summary?account=" + account["key"]
+            delete = "/api/history/delete"
+            target = {"key": account["key"]}
+            for path, data, auth, status in (
+                (summary, None, None, 401),
+                (delete, target, None, 401),
+                (delete, target, {**headers, "Origin": "https://other.invalid"}, 403),
+                (delete, None, headers, 404),
+                (delete, {}, headers, 400),
+                (delete, {"key": "z" * 64}, headers, 400),
+                ("/api/history/summary?account=bad", None, headers, 400),
+            ):
+                with self.assertRaises(HTTPError) as failure:
+                    request(path, data, auth)
+                self.assertEqual(failure.exception.code, status)
+            counts = json.load(request(summary, headers=headers))
+            self.assertEqual(counts, dict(windowCount=1, sampleCount=1))
+            with patch.object(self.history, "delete_account_history", side_effect=sqlite3.OperationalError("private")):
+                with self.assertRaises(HTTPError) as failed:
+                    request(delete, target, headers)
+                self.assertEqual(failed.exception.code, 500)
+                self.assertNotIn(b"private", failed.exception.read())
+            self.assertEqual(json.load(request(delete, target, headers)), counts)
+            self.assertEqual(json.load(request(summary, headers=headers)), dict(windowCount=0, sampleCount=0))
+            self.assertEqual(json.load(request("/api/state", headers=headers))["history"]["sampleCount"], 1)
             with self.assertRaises(HTTPError) as bad_range:
                 request("/api/history?account=" + account["key"] + "&range=bad", headers=headers)
             self.assertEqual(bad_range.exception.code, 400)
@@ -729,6 +804,35 @@ class HistoryTests(unittest.TestCase):
 
     def rows(self):
         return self.store.query(self.key, now=100000)["windows"][0]["samples"]
+
+    def test_delete_all_dates_including_hidden_windows_and_archived_accounts(self):
+        weekly = metric("window-10080", "7 day window", 15, 10000)
+        monthly = metric("window-43200", "30 day window", 30, 10000)
+        self.store.record(self.key, snapshot("codex", "Test", "plus", [weekly, monthly], "Test", 1000))
+        self.store.record(self.key, snapshot("codex", "Test", "prolite", [weekly], "Test", 2000))
+        self.assertEqual(len(self.store.query(self.key, seconds=60, now=2010)["windows"]), 1)
+        counts = dict(windowCount=2, sampleCount=3)
+        self.assertEqual(self.store.account_counts(self.key), counts)
+        self.assertEqual(self.store.delete_account_history(self.key), counts)
+        self.assertEqual(self.store.delete_account_history(self.key), dict(windowCount=0, sampleCount=0))
+        restarted = HistoryStore(self.store.path)
+        self.assertEqual(restarted.accounts(), [])
+        self.assertEqual(restarted.query(self.key)["windows"], [])
+        self.assertEqual(restarted.stats()["sampleCount"], 0)
+        with restarted.connect() as db:
+            self.assertEqual(db.execute("SELECT * FROM reported_windows").fetchall(), [])
+            self.assertEqual(db.execute("SELECT * FROM accounts").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_delete_rolls_back_all_tables_on_failure(self):
+        self.record(20, 1000)
+        with self.store.connect() as db:
+            db.execute("""CREATE TRIGGER fail_delete BEFORE DELETE ON accounts
+                          BEGIN SELECT RAISE(ABORT, 'test failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.delete_account_history(self.key)
+        self.assertEqual(self.store.account_counts(self.key), dict(windowCount=1, sampleCount=1))
+        self.assertEqual(len(self.store.query(self.key, configured=True)["windows"]), 1)
 
     def test_records_every_successful_poll_including_unchanged_quota_and_restart(self):
         self.record(20, 1000)
